@@ -208,7 +208,7 @@ class ChiefOrchestrator:
             RL_ROUTER.update_reward(intent, chosen_agent, reward)
 
             agents_chain = " → ".join(active_agents) if active_agents else chosen_agent
-            save_memory(session["tenant_id"], session["role"], sname, masked_msg, PII_MASKER.mask(final_answer)[0])
+            save_memory(session["tenant_id"], session["role"], sname, masked_msg, PII_MASKER.mask(final_answer))
             log_kpi(session["role"], f"agents:{agents_chain}", elapsed, intent)
             AUDIT_LEDGER.append(session["tenant_id"], "AGENTS_COMPLETED", {"chain": agents_chain, "sec": round(elapsed, 2)})
             MONITOR.record_end("chief_orchestrator", elapsed, success=True)

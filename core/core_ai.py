@@ -15,31 +15,31 @@ from core.failover_cache import SMART_CACHE, FAILOVER
 from core.event_bus import BUS
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "Albaraa-AI-OS/4.6-Agents"})
-DEFAULT_TIMEOUT = 45
+SESSION.headers.update({"User-Agent": "Albaraa-AI-OS/4.7-Agents"})
+DEFAULT_TIMEOUT = 55
 
 GEMINI_BASE_URL = URLS["gemini"]
 GEM_KEY = next(iter(GEM_KEYS), "")
 _rotated = rotated_keys
 
 MODE_ROUTING: dict[str, list[str]] = {
-    "agent_fast": ["cohere", "gemini", "openrouter"],
-    "agent_deep": ["gemini", "cohere", "openrouter"],
-    "arabic": ["gemini", "cohere", "openrouter"],
-    "fast": ["cohere", "gemini", "openrouter"],
-    "general": ["gemini", "cohere", "openrouter"],
-    "reasoning": ["gemini", "cohere", "openrouter"],
-    "coding": ["cohere", "gemini", "openrouter"],
-    "office": ["gemini", "cohere", "openrouter"],
+    "agent_fast": ["cohere", "openrouter", "gemini"],
+    "agent_deep": ["cohere", "openrouter", "gemini"],
+    "arabic": ["cohere", "openrouter", "gemini"],
+    "fast": ["cohere", "openrouter", "gemini"],
+    "general": ["cohere", "openrouter", "gemini"],
+    "reasoning": ["cohere", "openrouter", "gemini"],
+    "coding": ["cohere", "openrouter", "gemini"],
+    "office": ["cohere", "openrouter", "gemini"],
 }
 
-GEMINI_MODELS = ("gemini-flash-latest", "gemini-2.5-flash-lite")
+GEMINI_MODELS = ("gemini-flash-latest",)
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
     "groq_fast": (URLS["groq_chat"], "llama-3.1-8b-instant"),
     "groq": (URLS["groq_chat"], "llama-3.3-70b-versatile"),
     "samba": (URLS["samba"], "Meta-Llama-3.3-70B-Instruct"),
-    "openrouter": (URLS["openrouter"], "meta-llama/llama-3.3-70b-instruct:free"),
+    "openrouter": (URLS["openrouter"], "openrouter/free"),
 }
 
 KEY_POOLS: dict[str, list[str]] = {
@@ -151,7 +151,7 @@ def _ask_gemini(key: str, prompt: str, system: str, temp: float, max_tokens: int
         except (TypeError, AttributeError):
             pass
         if status in (429, 503):
-            time.sleep(1.5)
+            time.sleep(1.0)
     return None, last_status
 
 
@@ -214,7 +214,7 @@ def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tok
         if hasattr(FAILOVER, "record_failure"):
             FAILOVER.record_failure(key_tag)
         if idx < len(keys) - 1:
-            time.sleep(0.8)
+            time.sleep(0.5)
     return None
 def ai_ask(
     prompt: str,

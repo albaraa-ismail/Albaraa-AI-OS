@@ -454,8 +454,6 @@ def _push_to_github(cid: str, task: str) -> None:
     b64_code = base64.b64encode(code_content.encode("utf-8")).decode("utf-8")
     requests.put(f"{GITHUB_API}/repos/{full_name}/contents/index.html", headers=headers, json={"message": "Initial commit", "content": b64_code}, timeout=15)
     send_msg(cid, f"✅ *تم إنشاء المستودع ورفع المشروع على GitHub بنجاح:*\n{html_url}")
-
-
 BOT_PREFIXES = (
     "🔍", "⚙️", "🛡️", "📑", "🌐", "🚀", "💻", "⚠", "✅", "🤖", "📊", "📄", "📽️", "🎨",
     "👥", "💡", "🧠", "🎙", "📚", "🔄", "📌", "📦", "🛍️", "🏗️", "⚖️", "🧾", "🔬", "❌", "↩️", "👁️",
@@ -494,3 +492,62 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
         user_tag = sname.strip() if sname and sname.strip() != "User" else ("admin" if is_admin else "partner")
         full_brief = (
             f"توجيه المالك: {caption}\n\n"
+            f"المتطلبات المستخرجة من المرفق:\n{analysis}\n\n"
+            "المطلوب: نفذ جميع عناصر ومتطلبات المشروع بدقة احترافية وجهز كل الملفات والمخرجات المذكورة فيه."
+        )
+        run_task(cid, full_brief, user_tag, sname, notify_whatsapp=True)
+    else:
+        send_msg(cid, analysis)
+
+
+@app.route("/", methods=["GET"])
+def home():
+    return jsonify({"status": "online", "system": "Albaraa-AI-OS", "telemetry": MONITOR.snapshot()}), 200
+
+
+@app.route("/whatsapp-webhook", methods=["POST"])
+def webhook():
+    data = request.get_json(silent=True) or {}
+    wtype = data.get("typeWebhook", "")
+    if wtype not in VALID_WEBHOOKS or _mark_seen(data.get("idMessage", "")):
+        return jsonify({"status": "ignored"}), 200
+
+    sdata = data.get("senderData") or {}
+    cid = str(sdata.get("chatId", "")).strip()
+    sender = str(sdata.get("sender", "")).strip()
+    sname = sdata.get("senderName", "User")
+
+    owner = ADMIN_PHONE or "966575475336"
+    in_allowed_grp = _is_in_allowed_group(cid)
+    is_self_chat = ("@g.us" not in cid) and (_digits(cid) == owner or _digits(cid).endswith(owner[-9:]))
+
+    if wtype == "outgoingMessageReceived" and not (is_self_chat or in_allowed_grp):
+        return jsonify({"status": "ignored_external_outgoing"}), 200
+
+    is_admin = _is_owner(cid, sender) and (is_self_chat or in_allowed_grp)
+    authorized = is_self_chat or (in_allowed_grp and _is_authorized(cid, sender))
+
+    if not authorized:
+        return jsonify({"status": "unauthorized"}), 200
+
+    mdata = data.get("messageData") or {}
+    if mdata.get("typeMessage") in MEDIA_TYPES:
+        EXECUTOR.submit(safe_run, _handle_media_message, cid, mdata, sname, is_admin)
+        return jsonify({"status": "media_queued"}), 200
+
+    txt_data = mdata.get("textMessageData") or {}
+    ext_data = mdata.get("extendedTextMessageData") or {}
+    txt = str(txt_data.get("textMessage") or ext_data.get("text") or "").strip()
+
+    if txt and cid and not txt.startswith(BOT_PREFIXES):
+        if not inspect_prompt_injection(txt, cid).get("is_safe", True):
+            send_msg(cid, "🛡️ تم حظر هذا الطلب لمخالفته ضوابط الأمن السيبراني والحوكمة.")
+            return jsonify({"status": "security_blocked"}), 200
+
+        EXECUTOR.submit(safe_run, _dispatch_smart, cid, txt, sname, is_admin)
+
+    return jsonify({"status": "ok"}), 200
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))

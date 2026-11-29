@@ -15,7 +15,7 @@ from core.failover_cache import SMART_CACHE, FAILOVER
 from core.event_bus import BUS
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "Albaraa-AI-OS/4.5-Agents"})
+SESSION.headers.update({"User-Agent": "Albaraa-AI-OS/4.6-Agents"})
 DEFAULT_TIMEOUT = 45
 
 GEMINI_BASE_URL = URLS["gemini"]
@@ -23,17 +23,17 @@ GEM_KEY = next(iter(GEM_KEYS), "")
 _rotated = rotated_keys
 
 MODE_ROUTING: dict[str, list[str]] = {
-    "agent_fast": ["groq_fast", "groq", "cohere", "gemini", "openrouter"],
-    "agent_deep": ["gemini", "cohere", "groq", "openrouter"],
-    "arabic": ["gemini", "cohere", "groq", "openrouter"],
-    "fast": ["groq_fast", "groq", "cohere", "gemini", "openrouter"],
-    "general": ["gemini", "cohere", "groq", "openrouter"],
-    "reasoning": ["gemini", "cohere", "groq", "openrouter"],
-    "coding": ["groq", "gemini", "cohere", "openrouter"],
-    "office": ["gemini", "cohere", "groq", "openrouter"],
+    "agent_fast": ["cohere", "gemini", "openrouter"],
+    "agent_deep": ["gemini", "cohere", "openrouter"],
+    "arabic": ["gemini", "cohere", "openrouter"],
+    "fast": ["cohere", "gemini", "openrouter"],
+    "general": ["gemini", "cohere", "openrouter"],
+    "reasoning": ["gemini", "cohere", "openrouter"],
+    "coding": ["cohere", "gemini", "openrouter"],
+    "office": ["gemini", "cohere", "openrouter"],
 }
 
-GEMINI_MODELS = ("gemini-flash-latest", "gemini-1.5-flash")
+GEMINI_MODELS = ("gemini-flash-latest", "gemini-2.5-flash-lite")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
     "groq_fast": (URLS["groq_chat"], "llama-3.1-8b-instant"),
@@ -151,7 +151,7 @@ def _ask_gemini(key: str, prompt: str, system: str, temp: float, max_tokens: int
         except (TypeError, AttributeError):
             pass
         if status in (429, 503):
-            time.sleep(1.2)
+            time.sleep(1.5)
     return None, last_status
 
 
@@ -214,7 +214,7 @@ def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tok
         if hasattr(FAILOVER, "record_failure"):
             FAILOVER.record_failure(key_tag)
         if idx < len(keys) - 1:
-            time.sleep(0.6)
+            time.sleep(0.8)
     return None
 def ai_ask(
     prompt: str,

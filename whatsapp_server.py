@@ -165,7 +165,7 @@ def live_board(bid: int):
       </div>
       <div class='bg-gradient-to-l from-slate-900 to-indigo-950/40 border border-indigo-500/30 p-5 rounded-2xl mb-6 shadow-lg'>
         <form method='POST' class='flex flex-col md:flex-row gap-3'>
-          <input name='q' placeholder='اكتب التعديل المطلوب على الجدول (مثال: أضف 5 موظفين جدد لقسم التقنية أو عدل إنجاز أحمد إلى 98%)...' class='flex-1 bg-slate-950/80 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-sky-500' required>
+          <input name='q' placeholder='اكتب التعديل المطلوب على الجدول...' class='flex-1 bg-slate-950/80 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-sky-500' required>
           <button name='action' value='chat' class='bg-sky-600 hover:bg-sky-500 text-white font-bold px-6 py-3 rounded-xl text-sm transition'>⚡ تطبيق التعديل</button>
         </form>{reply_banner}
       </div>
@@ -175,7 +175,6 @@ def live_board(bid: int):
         <table class='w-full text-right border-collapse'><thead><tr class='bg-slate-950 text-slate-300 text-xs uppercase'>{headers_html}<th class='p-3 border-b border-slate-800'>تحكم</th></tr></thead><tbody>{rows_html}</tbody></table>
       </div>
       <script>
-        document.addEventListener('keydown', e => {{ if (e.ctrlKey && ['u','s','c'].includes(e.key.toLowerCase())) e.preventDefault(); }});
         new Chart(document.getElementById('kpiChart'), {{
           type: 'bar',
           data: {{ labels: {json.dumps(labels, ensure_ascii=False)}, datasets: [{{ label: 'القيمة / المؤشر', data: {json.dumps(values)}, backgroundColor: 'rgba(56,189,248,0.75)', borderColor: '#38bdf8', borderWidth: 1, borderRadius: 6 }}] }},
@@ -183,6 +182,8 @@ def live_board(bid: int):
         }});
       </script>
     </body></html>"""
+
+
 @app.route("/board/<int:bid>/export")
 def export_board(bid: int):
     record = _get_record(bid)
@@ -253,43 +254,6 @@ def kpi_dashboard():
     <table class='w-full text-right'><thead class='bg-slate-950 text-slate-300 text-xs'>
     <tr><th class='p-3'>#</th><th class='p-3'>المستخدم</th><th class='p-3'>الوحدة</th><th class='p-3'>الزمن</th><th class='p-3'>الجودة</th></tr>
     </thead><tbody>{rows_html}</tbody></table></div></body></html>"""
-@app.route("/health", methods=["GET"])
-def health_check():
-    return jsonify({"status": "healthy", "audit_chain": AUDIT_LEDGER.verify_integrity()}), 200
-
-
-@app.route("/api/telemetry", methods=["GET"])
-def api_telemetry():
-    return jsonify({"telemetry": MONITOR.snapshot(), "fleet": ROBOTICS_BRIDGE.fleet_status()}), 200
-
-
-@app.route("/api/benchmark", methods=["GET"])
-def api_benchmark():
-    return jsonify(run_benchmark_suite()), 200
-
-
-@app.route("/api/chat", methods=["POST"])
-def api_web_chat():
-    body = request.get_json(silent=True) or {}
-    msg = str(body.get("message", "")).strip()
-    uid = str(body.get("user_id", "web_guest")).strip()
-    return (jsonify({"reply": run_task(f"web_{uid}", msg, "trainee", uid, notify_whatsapp=False)}), 200) if msg else (jsonify({"error": "empty_message"}), 400)
-
-
-@app.route("/api/robotics", methods=["POST"])
-def api_robotics():
-    body = request.get_json(silent=True) or {}
-    dev = str(body.get("device_id", "unit_01"))
-    if "command" in body:
-        return jsonify(ROBOTICS_BRIDGE.dispatch_command("api_operator", dev, body["command"], body.get("params"))), 200
-    return jsonify(ROBOTICS_BRIDGE.register_telemetry(dev, body)), 200
-
-
-@app.route("/", methods=["GET"])
-def home():
-    return "System Online", 200
-
-
 HELP_MENU = (
     "📌 *الخدمات والقدرات المتكاملة (58 قدرة تنفيذية وحاكمة):*\n\n"
     "1️⃣ *مستندات Word وبحوث أكاديمية:* اكتب (تقرير وورد عن... أو بحث علمي عن...)\n"
@@ -373,7 +337,7 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
     clean = txt.strip()
     user_tag = sname.strip() if sname and sname.strip() != "User" else ("admin" if is_admin else "partner")
 
-    if any(k in clean for k in ("القائمة", "المساعدة", "الخدمات", "/help", "قدراتك", "ايش تقدر تسوي", "وش تقدر تسوي")):
+    if clean in ("القائمة", "المساعدة", "الخدمات", "/help", "قدراتك", "ايش تقدر تسوي", "وش تقدر تسوي"):
         send_msg(cid, HELP_MENU)
         return
 
@@ -394,51 +358,41 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
             else:
                 send_msg(cid, f"✅ *تم اعتماد القاعدة في ملفك الشخصي ({user_tag}):*\n«{note}»\n\nسيتم الالتزام بها في جميع أعمالك القادمة.")
             return
+
     LAST_TASK[cid] = clean
     low_clean = clean.lower()
+
+    if len(clean) > 220 or any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية", "فريق وكلاء")):
+        if any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي")):
+            EXECUTOR.submit(safe_run, _run_with_tip, make_word, cid, clean)
+        else:
+            EXECUTOR.submit(safe_run, run_task, cid, clean, user_tag, sname)
+        return
 
     explicit_doc = any(low_clean.startswith(p) for p in ("صمم", "انشئ", "أنشئ", "سوي", "اعمل", "اكتب تقرير", "ملف وورد", "تقرير وورد", "لوحة", "عرض"))
     if from_voice and not explicit_doc:
         EXECUTOR.submit(safe_run, run_task, cid, clean, user_tag, sname)
         return
 
-    sub_tasks = [t.strip() for t in clean.splitlines() if len(t.strip()) > 3 and not t.strip().startswith("[تعديل")]
-    multi_map = [
-        (("وورد",), "تقرير وورد"),
-        (("pdf",), "تقرير pdf"),
-        (("اكسل", "إكسل"), "لوحة إكسل"),
-        (("بوربوينت",), "عرض بوربوينت"),
-        (("باور بي",), "لوحة باور بي اي حية"),
-        (("موقع",), "صمم موقع"),
-    ]
-    if len(sub_tasks) == 1 and (" و" in clean) and sum(any(k in low_clean for k in keys) for keys, _ in multi_map) >= 2:
-        topic = clean.split("عن ", 1)[-1] if "عن " in clean else clean
-        sub_tasks = [f"{prefix} عن {topic}" for keys, prefix in multi_map if any(k in low_clean for k in keys)]
-
     task_routes = [
-        (("ارسم", "صورة ل", "صوره ل", "شعار", "غلاف", "تصميم بصري"), lambda t: safe_run(_send_generated_image, cid, t)),
-        (("لوحة حية", "لوحة تحكم", "قياس الإنتاجية", "قياس الانتاجية", "موقع للوحة", "موقع لوحة", "لوحة إنتاجية", "لوحة انتاجية", "لوحة باور بي", "باور بي اي حية", "live power bi"), lambda t: safe_run(make_live_powerbi, cid, t)),
+        (("ارسم", "صورة ل", "صوره ل", "شعار", "تصميم بصري"), lambda t: safe_run(_send_generated_image, cid, t)),
+        (("لوحة حية", "لوحة تحكم", "قياس الإنتاجية", "قياس الانتاجية", "لوحة باور بي", "باور بي اي حية", "live power bi"), lambda t: safe_run(make_live_powerbi, cid, t)),
         (("تقرير الأداء", "قياس الأداء", "kpi"), lambda t: safe_run(make_kpi, cid)),
         (("دليل باور بي", "هندسة باور بي", "dax"), lambda t: safe_run(_run_with_tip, make_powerbi_kit, cid, t)),
         (("pdf", "بي دي اف"), lambda t: safe_run(_run_with_tip, make_pdf_report, cid, t)),
         (("لوحة اكسل", "لوحة إكسل", "ملف اكسل", "ملف إكسل", "excel"), lambda t: safe_run(_run_with_tip, make_excel, cid, t)),
         (("بوربوينت", "عرض تقديمي", "شرائح", "pptx", "powerpoint"), lambda t: safe_run(_run_with_tip, make_pptx, cid, t)),
-        (("صمم موقع", "انشئ موقع", "أنشئ موقع", "موقع الكتروني", "موقع إلكتروني", "صفحة هبوط", "موقع ويب", "استبيان"), lambda t: safe_run(_build_live_site, cid, t)),
+        (("صمم موقع", "انشئ موقع", "أنشئ موقع", "موقع الكتروني", "موقع إلكتروني", "صفحة هبوط", "موقع ويب"), lambda t: safe_run(_build_live_site, cid, t)),
         (("ارفع على قيت", "ارفع على جيت", "github", "قيت هب", "مستودع"), lambda t: safe_run(_push_to_github, cid, t)),
         (("اقرأ بصوت", "بصمة صوتية"), lambda t: safe_run(make_voice_note, cid, t)),
         (("سلة", "زد", "متجر", "منتج", "سلة متروكة", "تسعير", "سيرة ذاتية", "توظيف", "مقابلة", "وصف وظيفي", "حقيبة تدريبية", "كميات", "مقاولات", "عقار", "جدوى عقارية", "مناقصة", "عقد", "اتفاقية", "لائحة", "محضر اجتماع", "خطاب رسمي", "فاتورة", "عرض سعر", "ضريبة", "حملة إعلانية", "سيناريو"), lambda t: safe_run(_run_with_tip, run_pro_capability, cid, t)),
     ]
-    for task in (sub_tasks or [clean])[:4]:
-        low = task.lower()
-        if any(k in low for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية")) and not any(k in low for k in ("باور بي", "power bi", "لوحة")):
-            EXECUTOR.submit(safe_run, _run_with_tip, make_word, cid, task)
-            continue
 
-        matched_handler = next((handler for keys, handler in task_routes if any(k in low for k in keys)), None)
-        if matched_handler:
-            EXECUTOR.submit(matched_handler, task)
-        else:
-            EXECUTOR.submit(safe_run, run_task, cid, task, user_tag, sname)
+    matched_handler = next((handler for keys, handler in task_routes if any(k in low_clean for k in keys)), None)
+    if matched_handler:
+        EXECUTOR.submit(matched_handler, clean)
+    else:
+        EXECUTOR.submit(safe_run, run_task, cid, clean, user_tag, sname)
 
 
 def _send_generated_image(cid: str, task: str) -> None:
@@ -450,10 +404,7 @@ def _send_generated_image(cid: str, task: str) -> None:
     gid = os.environ.get("GREEN_API_ID") or os.environ.get("GREEN_ID", "")
     gtok = os.environ.get("GREEN_API_TOKEN") or os.environ.get("GREEN_TOKEN", "")
     gurl = (os.environ.get("GREEN_API_URL") or os.environ.get("GREEN_BASE") or "".join(["https://", "api.", "green-api.com"])).rstrip("/")
-    if "waInstance" in gurl:
-        url = f"{gurl}/sendFileByUpload/{gtok}"
-    else:
-        url = f"{gurl}/waInstance{gid}/sendFileByUpload/{gtok}"
+    url = f"{gurl}/sendFileByUpload/{gtok}" if "waInstance" in gurl else f"{gurl}/waInstance{gid}/sendFileByUpload/{gtok}"
     target = cid if "@" in cid else f"{cid}@c.us"
     requests.post(
         url,
@@ -482,6 +433,8 @@ def _build_live_site(cid: str, task: str) -> None:
     sid = rec.get("id", 1) if isinstance(rec, dict) else 1
     site_link = f"{RENDER_URL}/site/{sid}" if RENDER_URL else f"/site/{sid}"
     send_msg(cid, f"🌐 *تم تصميم وإطلاق الموقع بنجاح!*\n\n🔗 *رابط الموقع المباشر (مع أداة التعديل الفوري أسفل الصفحة):*\n{site_link}\n\n💡 يمكنك أيضا كتابة `تعديل: [وصف التعديل]` هنا في المحادثة لإعادة بنائه.")
+
+
 def _push_to_github(cid: str, task: str) -> None:
     if not GITHUB_TOKEN:
         send_msg(cid, "⚠️ للرفع التلقائي على GitHub، أضف متغير `GITHUB_TOKEN` في إعدادات Render أولا، أو اطلب الكود وسأجهزه لك مباشرة.")
@@ -507,7 +460,7 @@ BOT_PREFIXES = (
     "🔍", "⚙️", "🛡️", "📑", "🌐", "🚀", "💻", "⚠", "✅", "🤖", "📊", "📄", "📽️", "🎨",
     "👥", "💡", "🧠", "🎙", "📚", "🔄", "📌", "📦", "🛍️", "🏗️", "⚖️", "🧾", "🔬", "❌", "↩️", "👁️",
 )
-VALID_WEBHOOKS = {"incomingMessageReceived", "outgoingMessageReceived", "outgoingAPIMessageReceived"}
+VALID_WEBHOOKS = {"incomingMessageReceived", "outgoingMessageReceived"}
 MEDIA_TYPES = {"audioMessage", "imageMessage", "documentMessage"}
 EXPORT_KEYWORDS = ("وورد", "اكسل", "إكسل", "بوربوينت", "باور بي", "pdf", "تقرير", "لوحة", "لخص")
 PROJECT_REQ_TRIGGERS = ("متطلبات", "مشروع", "نفذ", "جهز", "اعتمد", "ابني", "صمم", "تخرج", "كاملة", "كامله")
@@ -521,7 +474,7 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
     mime = file_data.get("mimeType", "")
     caption = file_data.get("caption", "").strip()
 
-    if caption and not inspect_prompt_injection(caption, cid).get("is_safe"):
+    if caption and not inspect_prompt_injection(caption, cid).get("is_safe", True):
         send_msg(cid, "🛡️ تم حظر الطلب لمخالفته ضوابط الحماية والحوكمة.")
         return
 
@@ -541,56 +494,3 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
         user_tag = sname.strip() if sname and sname.strip() != "User" else ("admin" if is_admin else "partner")
         full_brief = (
             f"توجيه المالك: {caption}\n\n"
-            f"المتطلبات المستخرجة من المرفق:\n{analysis}\n\n"
-            "المطلوب: نفذ جميع عناصر ومتطلبات المشروع بدقة احترافية وجهز كل الملفات والمخرجات المذكورة فيه."
-        )
-        if any(k in low_cap for k in ("موقع", "صفحة هبوط", "ويب")) or "موقع" in analysis.lower():
-            _build_live_site(cid, full_brief)
-        run_task(cid, full_brief, user_tag, sname, notify_whatsapp=True)
-    else:
-        send_msg(cid, analysis)
-
-
-@app.route("/whatsapp-webhook", methods=["POST"])
-def webhook():
-    data = request.get_json(silent=True) or {}
-    wtype = data.get("typeWebhook", "")
-    if wtype not in VALID_WEBHOOKS or _mark_seen(data.get("idMessage", "")):
-        return jsonify({"status": "ignored"}), 200
-
-    sdata = data.get("senderData") or {}
-    cid = str(sdata.get("chatId", "")).strip()
-    sender = str(sdata.get("sender", "")).strip()
-    sname = sdata.get("senderName", "User")
-
-    is_self_outgoing = wtype in ("outgoingMessageReceived", "outgoingAPIMessageReceived")
-    is_admin = _is_owner(cid, sender) or is_self_outgoing
-
-    in_allowed_grp = _is_in_allowed_group(cid)
-    authorized = is_admin or (in_allowed_grp and _is_authorized(cid, sender))
-
-    if not authorized:
-        print(f"[IGNORED UNAUTHORIZED] wtype={wtype} cid={cid} sender={sender}", flush=True)
-        return jsonify({"status": "unauthorized"}), 200
-
-    mdata = data.get("messageData") or {}
-    if mdata.get("typeMessage") in MEDIA_TYPES:
-        EXECUTOR.submit(safe_run, _handle_media_message, cid, mdata, sname, is_admin)
-        return jsonify({"status": "media_queued"}), 200
-
-    txt_data = mdata.get("textMessageData") or {}
-    ext_data = mdata.get("extendedTextMessageData") or {}
-    txt = str(txt_data.get("textMessage") or ext_data.get("text") or "").strip()
-
-    if txt and cid and not txt.startswith(BOT_PREFIXES):
-        if not inspect_prompt_injection(txt, cid).get("is_safe"):
-            send_msg(cid, "🛡️ تم حظر هذا الطلب لمخالفته ضوابط الأمن السيبراني والحوكمة.")
-            return jsonify({"status": "security_blocked"}), 200
-
-        EXECUTOR.submit(safe_run, _dispatch_smart, cid, txt, sname, is_admin)
-
-    return jsonify({"status": "ok"}), 200
-
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))

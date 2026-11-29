@@ -43,7 +43,22 @@ class ChiefOrchestrator:
         clean = (text or "").strip()
         return clean if len(clean) <= max_chars else clean[:max_chars] + "\n...[تم ضغط السياق لحفظ الموارد]"
 
+    def _extract_search_query(self, text: str) -> str:
+        clean = " ".join((text or "").split())
+        if len(clean) <= 90:
+            return clean
+        keywords = ai_ask(
+            f"استخرج 4 إلى 6 كلمات مفتاحية للبحث في جوجل من الطلب التالي (الكلمات فقط بدون شرح):\n{clean[:500]}",
+            mode="agent_fast",
+            max_tokens=40,
+        )
+        if not keywords or "عذراً" in keywords or len(keywords) > 100:
+            return " ".join(clean.split()[:6])
+        return keywords.strip().replace('"', "")
+
     def _needs_market_research(self, text: str, intent: str) -> bool:
+        if len(text) > 450 and intent != "research":
+            return False
         if intent == "research":
             return True
         low = text.lower()
@@ -85,6 +100,7 @@ class ChiefOrchestrator:
             if key in builders:
                 label, fn = builders[key]
                 fn()
+                time.sleep(1.5)
                 produced.append(label)
         return produced
     def _run_collaborative_pipeline(self, normalized: str, intent: str, chosen_agent: str, memory_ctx: str) -> tuple[str, list[str]]:
@@ -94,15 +110,17 @@ class ChiefOrchestrator:
 
         if self._needs_market_research(normalized, intent) or chosen_agent == "research":
             active_agents.append("ResearchAgent")
-            query_with_ctx = f"{normalized}\n\nسياق ذو صلة:\n{compact_mem}" if compact_mem else normalized
-            research_findings = self.researcher.deep_research(query_with_ctx)
+            short_query = self._extract_search_query(normalized)
+            research_findings = self.researcher.deep_research(short_query)
             if intent == "research" and len(normalized) < 80 and not any(w in normalized for w in ("صمم", "ابني", "اكتب", "خطة", "دراسة", "كود")):
                 return research_findings, active_agents
+            time.sleep(1.0)
 
         plan = ""
         if len(normalized) > 60 or research_findings:
             active_agents.append("PlannerAgent")
             plan = self.build_execution_plan(normalized, intent, research_findings)
+            time.sleep(1.0)
 
         if chosen_agent == "code" or intent == "code":
             active_agents.append("BuilderAgent")
@@ -131,7 +149,8 @@ class ChiefOrchestrator:
 
             raw_answer = ai_ask("\n\n".join(sections), sys_prompt, temperature=0.35, mode="agent_deep", max_tokens=3000)
 
-        if intent != "code" and len(raw_answer) > 750 and "⚠️" not in raw_answer:
+        if intent != "code" and len(raw_answer) > 750 and "⚠️" not in raw_answer and "عذراً" not in raw_answer:
+            time.sleep(1.0)
             active_agents.append("QualityReviewerAgent")
             raw_answer = self.reviewer.review_and_refine(normalized, raw_answer)
 

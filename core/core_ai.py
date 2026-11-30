@@ -10,7 +10,7 @@ import requests
 from core.config import (
     SB_URL, SB_KEY, GREEN_ID, GREEN_TOKEN, GREEN_BASE,
     GEM_KEYS, GROQ_KEYS, SAMBA_KEYS, COHERE_KEYS, OR_KEYS,
-    CF_ACCOUNT, CF_TOKEN, URLS, rotated_keys
+    CF_ACCOUNT, CF_TOKEN, URLS, rotated_keys, ADMIN_PHONE
 )
 from core.failover_cache import SMART_CACHE, FAILOVER
 from core.event_bus import BUS
@@ -22,6 +22,7 @@ DEFAULT_TIMEOUT = 55
 GEMINI_BASE_URL = URLS["gemini"]
 GEM_KEY = next(iter(GEM_KEYS), "")
 _rotated = rotated_keys
+_ALERTED_KEYS: set[str] = set()
 
 MODE_ROUTING: dict[str, list[str]] = {
     "agent_fast": ["cohere", "openrouter", "gemini"],
@@ -55,6 +56,16 @@ KEY_POOLS: dict[str, list[str]] = {
 
 def _url(*parts: str) -> str:
     return "https" + ":" + "//" + "".join(parts)
+
+
+def _notify_key_depleted(tag: str, detail: str) -> None:
+    if tag in _ALERTED_KEYS:
+        return
+    _ALERTED_KEYS.add(tag)
+    owner = os.environ.get("ADMIN_PHONE", ADMIN_PHONE or "966575475336")
+    if owner:
+        msg = f"⚠️ *تنبيه نفاذ الرصيد:*\nالمفتاح `{tag}` انتهى رصيده أو توقف ({detail})، وتم التحويل للمفتاح الاحتياطي تلقائياً."
+        send_msg(owner, msg)
 
 
 def get_green_instances() -> list[tuple[str, str]]:
@@ -116,7 +127,7 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
     base = GREEN_BASE.rstrip("/")
 
     for gid, gtok in instances:
-        tag = f"green:{gid[-4:]}"
+        tag = f"GreenAPI:{gid[-4:]}"
         if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(tag):
             continue
 
@@ -135,6 +146,7 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
             if res.status_code in (466, 401, 403, 429) or "QUOTE_ALLOWED" in err_txt:
                 if hasattr(FAILOVER, "record_failure"):
                     FAILOVER.record_failure(tag)
+                _notify_key_depleted(tag, f"كود {res.status_code}")
                 continue
         except Exception as exc:
             print(f"WA Conn Err [{gid[-4:]}]: {exc}", flush=True)
@@ -262,6 +274,8 @@ def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tok
 
         if hasattr(FAILOVER, "record_failure"):
             FAILOVER.record_failure(key_tag)
+        if status in (401, 402, 403, 429):
+            _notify_key_depleted(key_tag, f"كود {status}")
         if idx < len(keys) - 1:
             time.sleep(0.5)
     return None
@@ -386,28 +400,50 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
             if r.status_code == 200:
                 info = r.json().get("data", {})
                 usage = round(float(info.get("usage", 0)), 4)
-                return f"🌐 OpenRouter #{idx} (`{masked}`): ✅ نشط (مستهلك: ${usage})"
+                limit = info.get("limit")
+                if limit is not None:
+                    rem = round(float(limit) - usage, 4)
+                    bal_txt = f"المتبقي: ${rem} من ${limit}"
+                else:
+                    bal_txt = f"مستهلك: ${usage} / باقة مجانية"
+                return f"🌐 OpenRouter #{idx} (`{masked}`): ✅ نشط ({bal_txt})"
+            if r.status_code in (401, 402, 429):
+                return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
             return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "gemini":
             r = SESSION.get(f"{URLS['gemini']}gemini-flash-latest?key={k}", timeout=8)
-            st = "✅ نشط" if r.status_code == 200 else f"❌ خطأ ({r.status_code})"
-            return f"✨ Gemini #{idx} (`{masked}`): {st}"
+            if r.status_code == 200:
+                return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط (حصة متاحة)"
+            if r.status_code == 429:
+                return f"✨ Gemini #{idx} (`{masked}`): ❌ انتهت الحصة (429)"
+            return f"✨ Gemini #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "groq":
             r = SESSION.get(_url("api.", "groq.com", "/openai/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
-            st = "✅ نشط" if r.status_code == 200 else f"❌ خطأ ({r.status_code})"
-            return f"⚡ Groq #{idx} (`{masked}`): {st}"
+            if r.status_code == 200:
+                rem_tok = r.headers.get("x-ratelimit-remaining-tokens")
+                extra = f" | المتبقي: {rem_tok} توكن" if rem_tok else ""
+                return f"⚡ Groq #{idx} (`{masked}`): ✅ نشط{extra}"
+            if r.status_code in (402, 429):
+                return f"⚡ Groq #{idx} (`{masked}`): ❌ انتهى الرصيد/الحد ({r.status_code})"
+            return f"⚡ Groq #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "samba":
             r = SESSION.get(_url("api.", "sambanova.ai", "/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
-            st = "✅ نشط" if r.status_code == 200 else f"❌ خطأ ({r.status_code})"
-            return f"🚀 SambaNova #{idx} (`{masked}`): {st}"
+            if r.status_code == 200:
+                return f"🚀 SambaNova #{idx} (`{masked}`): ✅ نشط (رصيد متاح)"
+            if r.status_code in (402, 429):
+                return f"🚀 SambaNova #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
+            return f"🚀 SambaNova #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "cohere":
             r = SESSION.get(_url("api.", "cohere.com", "/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
-            st = "✅ نشط" if r.status_code == 200 else f"❌ خطأ ({r.status_code})"
-            return f"🧠 Cohere #{idx} (`{masked}`): {st}"
+            if r.status_code == 200:
+                return f"🧠 Cohere #{idx} (`{masked}`): ✅ نشط (رصيد متاح)"
+            if r.status_code in (402, 429):
+                return f"🧠 Cohere #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
+            return f"🧠 Cohere #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
     except Exception:
         return f"⚠️ {provider} #{idx} (`{masked}`): تعذر الاتصال"
     return ""
@@ -462,8 +498,10 @@ def inspect_api_keys_report() -> str:
                     st_url = _build_green_url(base, gid, gtok, "getStateInstance")
                     gr = SESSION.get(st_url, timeout=8)
                     state = gr.json().get("stateInstance", "unknown") if gr.status_code == 200 else f"Err {gr.status_code}"
-                    icon = "✅" if state == "authorized" else "⚠️"
-                    lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): {icon} {state}")
+                    tag = f"GreenAPI:{gid[-4:]}"
+                    depleted = " (انتهت الباقة الشهرية)" if tag in _ALERTED_KEYS else ""
+                    icon = "✅" if (state == "authorized" and not depleted) else "❌"
+                    lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): {icon} {state}{depleted}")
                 except Exception:
                     lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): ⚠️ تعذر الفحص")
         else:

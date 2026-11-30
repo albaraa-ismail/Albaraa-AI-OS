@@ -655,7 +655,7 @@ def make_excel(cid: str, msg: str) -> None:
     ws_dash["B28"].fill, ws_dash["B28"].font, ws_dash["B28"].border = f_white, Font(color="1E293B", size=11), brd
     ws_dash["B28"].alignment = Alignment(horizontal="right", vertical="top", wrap_text=True)
 
-        safe_fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Dashboard"
+    safe_fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Dashboard"
     path = f"/tmp/{safe_fname}_{uuid.uuid4().hex[:6]}.xlsx"
     wb.save(path)
     send_file(

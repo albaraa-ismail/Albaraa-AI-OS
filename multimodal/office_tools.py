@@ -655,7 +655,7 @@ def make_excel(cid: str, msg: str) -> None:
     ws_dash["B28"].fill, ws_dash["B28"].font, ws_dash["B28"].border = f_white, Font(color="1E293B", size=11), brd
     ws_dash["B28"].alignment = Alignment(horizontal="right", vertical="top", wrap_text=True)
 
-    safe_fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Dashboard"
+        safe_fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Dashboard"
     path = f"/tmp/{safe_fname}_{uuid.uuid4().hex[:6]}.xlsx"
     wb.save(path)
     send_file(
@@ -663,6 +663,15 @@ def make_excel(cid: str, msg: str) -> None:
         path,
         f"{safe_fname}.xlsx",
         MIME["xlsx"],
+        f"📊 تم إعداد لوحة القيادة: *{title}*\n✨ تشمل: الشعارات الرسمية + بطاقات المؤشرات + سجل البيانات وخطة التطوير.",
+    )
+    BUS.publish("office.excel_exported", {"cid": cid, "title": title})
+    if os.path.exists(chart_img):
+        send_file(cid, chart_img, "Performance_Chart.png", "image/png", f"📈 الرسم البياني لمؤشرات: *{title}*")
+    _drop(path, chart_img)
+    del wb
+    gc.collect()
+
 def _inject_slide_animation(slide) -> None:
     from lxml import etree
 

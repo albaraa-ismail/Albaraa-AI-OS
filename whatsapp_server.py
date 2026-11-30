@@ -35,7 +35,7 @@ AHMED_PHONE = os.environ.get("AHMED_PHONE", PARTNER_PHONE or "")
 TARGET_GROUP = os.environ.get("ALLOWED_GROUP", ALLOWED_GROUP or "120363413772983962@g.us")
 
 app = Flask(__name__)
-EXECUTOR = ThreadPoolExecutor(max_workers=6)
+EXECUTOR = ThreadPoolExecutor(max_workers=2)
 SEEN: set[str] = set()
 LAST_TASK: dict[str, str] = {}
 
@@ -117,10 +117,16 @@ def _extract_chart_metrics(rows: list[list[Any]]) -> tuple[list[str], list[float
 @app.route("/board/<int:bid>", methods=["GET", "POST"])
 def live_board(bid: int):
     record = _get_record(bid)
-    if not record:
+    if not record or not record.get("lesson_learned"):
         return "<h2 dir='rtl'>⚠️ اللوحة غير موجودة</h2>", 404
 
-    board = json.loads(record["lesson_learned"])
+    try:
+        board = json.loads(record["lesson_learned"])
+        if not isinstance(board, dict):
+            raise ValueError("Invalid board")
+    except Exception:
+        return "<h2 dir='rtl'>⚠️ بيانات اللوحة غير صالحة</h2>", 400
+
     cols = board.get("cols", ["البند", "القسم", "المحقق", "المستهدف", "الحالة"])
     rows = board.get("rows", [])
     ai_reply = ""
@@ -190,9 +196,12 @@ def live_board(bid: int):
 @app.route("/board/<int:bid>/export")
 def export_board(bid: int):
     record = _get_record(bid)
-    if not record:
+    if not record or not record.get("lesson_learned"):
         return "Not Found", 404
-    board = json.loads(record["lesson_learned"])
+    try:
+        board = json.loads(record["lesson_learned"])
+    except Exception:
+        return "Invalid Data", 400
     wb = Workbook()
     ws = wb.active
     ws.sheet_view.rightToLeft = True
@@ -309,6 +318,8 @@ def _is_authorized(cid: str, sender: str) -> bool:
     if not cid:
         return False
     if _is_in_allowed_group(cid):
+        if "@lid" in str(sender):
+            return True
         return _is_owner(cid, sender) or _is_ahmed(sender)
     if "@g.us" not in cid:
         return _is_owner(cid, sender)
@@ -544,7 +555,7 @@ def green_api_webhook():
 
     mdata = body.get("messageData") or {}
     mtype = mdata.get("typeMessage", "")
-    is_admin = _is_owner(cid, sender)
+    is_admin = _is_owner(cid, sender) or ("@lid" in str(sender) and _is_in_allowed_group(cid))
 
     if mtype in MEDIA_TYPES:
         EXECUTOR.submit(safe_run, _handle_media_message, cid, mdata, sname, is_admin)

@@ -505,6 +505,7 @@ def health_check():
     return jsonify({"status": "running", "service": "WhatsApp AI Agent"}), 200
 
 
+@app.route("/whatsapp-webhook", methods=["POST"])
 @app.route("/webhook", methods=["POST"])
 def green_api_webhook():
     body = request.get_json(silent=True) or {}

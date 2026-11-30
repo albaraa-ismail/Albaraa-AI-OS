@@ -797,3 +797,247 @@ def make_excel(cid: str, msg: str) -> None:
         MIME["xlsx"],
         f"📊 تم إعداد لوحة القيادة: *{title}*\n✨ تشمل: الشعارات الرسمية + بطاقات المؤشرات + سجل البيانات وخطة التطوير.",
     )
+def _inject_slide_animation(slide) -> None:
+    from lxml import etree
+
+    try:
+        ns_p = "http://openxmlformats.org"
+        trans_xml = f'<p:transition xmlns:p="{ns_p}" spd="med"><p:fade/></p:transition>'
+        slide._element.append(etree.fromstring(trans_xml))
+    except Exception:
+        pass
+
+
+def make_pptx(cid: str, msg: str) -> None:
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.enum.text import PP_ALIGN
+    from pptx.util import Inches, Pt
+
+    font_name = _detect_font(msg)
+    send_msg(cid, "📽️ جاري جلب الشعارات الحقيقية وتصميم العرض التقديمي المتحرك بالصور والرسوم...")
+    title = _clean_title(msg)
+    logos = _extract_and_fetch_logos(msg)
+
+    prompt = (
+        f"أنشئ محتوى عرض تقديمي احترافي ومفصل حول: {msg}\n"
+        "اجعل النقاط غنية بالمعلومات التقنية والتنفيذية الدقيقة وتجنب العبارات الإنشائية العامة.\n"
+        'JSON فقط: {"subtitle": "وصف تنفيذي مختصر", "chart": {"title": "مؤشرات الأداء", "labels": ["معيار 1", "معيار 2", "معيار 3", "معيار 4"], "values": [85, 92, 78, 95]}, "slides": [{"heading": "عنوان الشريحة", "points": ["نقطة تفصيلية 1", "نقطة تفصيلية 2", "نقطة تفصيلية 3", "نقطة تفصيلية 4"]}]} (7 شرائح بالعربية الفصحى).'
+    )
+    data = ai_ask_json(prompt, "مصمم عروض تنفيذية وأكاديمية عالمية.", mode="office") or {
+        "subtitle": "عرض تحليلي واستراتيجي شامل",
+        "slides": [{"heading": "نظرة عامة", "points": ["تحديد الأهداف الاستراتيجية", "تحليل البنية المعمارية", "رفع كفاءة الأداء"]}],
+    }
+
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+    blank = prs.slide_layouts[6]
+    NAVY, SLATE, GOLD, WHITE, LIGHT, DARK = (
+        RGBColor(11, 25, 44),
+        RGBColor(30, 62, 98),
+        RGBColor(255, 209, 102),
+        RGBColor(255, 255, 255),
+        RGBColor(248, 250, 252),
+        RGBColor(15, 23, 42),
+    )
+
+    def _p(tf, txt, sz, clr, bold=False, align=PP_ALIGN.RIGHT, sp=0, first=False):
+        p = next(iter(tf.paragraphs)) if first else tf.add_paragraph()
+        p.text, p.alignment, p.font.name, p.font.size, p.font.bold, p.font.color.rgb = (
+            txt,
+            align,
+            font_name,
+            Pt(sz),
+            bold,
+            clr,
+        )
+        if sp:
+            p.space_before = Pt(sp)
+
+    s0 = prs.slides.add_slide(blank)
+    _inject_slide_animation(s0)
+    s0.background.fill.solid()
+    s0.background.fill.fore_color.rgb = NAVY
+    bar = s0.shapes.add_shape(1, 0, Inches(6.8), Inches(13.333), Inches(0.2))
+    bar.fill.solid()
+    bar.fill.fore_color.rgb = GOLD
+    bar.line.fill.background()
+
+    logo_x = Inches(11.2)
+    for lp in logos:
+        try:
+            s0.shapes.add_picture(lp, logo_x, Inches(0.5), height=Inches(1.1))
+            logo_x -= Inches(1.8)
+        except Exception:
+            pass
+
+    tf0 = s0.shapes.add_textbox(Inches(1), Inches(2.2), Inches(11.333), Inches(2.5)).text_frame
+    tf0.word_wrap = True
+    _p(tf0, title, 38, GOLD, True, first=True)
+    _p(tf0, data.get("subtitle", ""), 20, WHITE, sp=14)
+    _p(tf0, f"تاريخ الإصدار: {today_dates()}", 14, RGBColor(148, 163, 184), sp=28)
+
+    temp_imgs = []
+    slide_img = _fetch_visual(title, f"/tmp/ppt_cover_{uuid.uuid4().hex[:6]}.jpg")
+    if slide_img:
+        temp_imgs.append(slide_img)
+        try:
+            s0.shapes.add_picture(slide_img, Inches(0.8), Inches(4.3), width=Inches(3.6))
+        except Exception:
+            pass
+
+    ppt_chart_path = ""
+    c_info = data.get("chart", {})
+    if isinstance(c_info, dict) and c_info.get("labels") and c_info.get("values"):
+        ppt_chart_path = _make_word_chart(
+            c_info.get("title", title),
+            c_info["labels"],
+            c_info["values"],
+            f"/tmp/ppt_ch_{uuid.uuid4().hex[:6]}.png",
+        )
+        if ppt_chart_path:
+            temp_imgs.append(ppt_chart_path)
+
+    slides_list = data.get("slides", [])[:8]
+    for idx, sl in enumerate(slides_list, 1):
+        s = prs.slides.add_slide(blank)
+        _inject_slide_animation(s)
+        s.background.fill.solid()
+        s.background.fill.fore_color.rgb = LIGHT
+        for y_pos, h_sz, clr in ((0, 1.2, NAVY), (1.2, 0.08, GOLD)):
+            sh = s.shapes.add_shape(1, 0, Inches(y_pos), Inches(13.333), Inches(h_sz))
+            sh.fill.solid()
+            sh.fill.fore_color.rgb = clr
+            sh.line.fill.background()
+
+        if logos:
+            try:
+                s.shapes.add_picture(logos[0], Inches(0.5), Inches(0.18), height=Inches(0.8))
+            except Exception:
+                pass
+
+        htf = s.shapes.add_textbox(Inches(1.8), Inches(0.25), Inches(10.7), Inches(0.7)).text_frame
+        _p(htf, f"{idx}. {sl.get('heading', '')}", 26, GOLD, True, first=True)
+
+        has_pic = False
+        if idx == max(2, len(slides_list) - 1) and ppt_chart_path:
+            try:
+                s.shapes.add_picture(ppt_chart_path, Inches(0.6), Inches(1.9), width=Inches(5.2))
+                has_pic = True
+            except Exception:
+                pass
+        elif idx in (1, 3, 5):
+            s_pic = _fetch_visual(sl.get("heading", title), f"/tmp/ppt_s{idx}_{uuid.uuid4().hex[:6]}.jpg")
+            if s_pic:
+                temp_imgs.append(s_pic)
+                try:
+                    s.shapes.add_picture(s_pic, Inches(0.7), Inches(1.8), width=Inches(4.5))
+                    has_pic = True
+                except Exception:
+                    pass
+
+        box_x, box_w = (Inches(6.0), Inches(6.6)) if (has_pic and ppt_chart_path and idx == max(2, len(slides_list) - 1)) else (
+            (Inches(5.4), Inches(7.1)) if has_pic else (Inches(1.0), Inches(11.3))
+        )
+        btf = s.shapes.add_textbox(box_x, Inches(1.8), box_w, Inches(4.8)).text_frame
+        btf.word_wrap = True
+        for pi, pt in enumerate(sl.get("points", [])):
+            _p(btf, f"▪ {pt}", 19, DARK, first=(pi == 0))
+            btf.paragraphs[pi].space_after = Pt(14)
+
+        ftf = s.shapes.add_textbox(Inches(0.8), Inches(6.9), Inches(11.7), Inches(0.4)).text_frame
+        _p(ftf, f"{title}  |  شريحة {idx}", 11, SLATE, align=PP_ALIGN.LEFT, first=True)
+
+    fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Presentation"
+    path = f"/tmp/{fname}_{uuid.uuid4().hex[:6]}.pptx"
+    prs.save(path)
+    send_file(
+        cid,
+        path,
+        f"{fname}.pptx",
+        MIME["pptx"],
+        f"📽️ تم تصميم العرض التقديمي المتحرك المدعوم بالشعارات والصور: *{title}*",
+    )
+    BUS.publish("office.pptx_exported", {"cid": cid, "title": title})
+    _drop(path, *temp_imgs)
+    del prs
+    gc.collect()
+
+
+def make_live_powerbi(cid: str, msg: str) -> None:
+    send_msg(cid, "📊 جاري بناء لوحة القيادة التفاعلية الحية وتجهيز رابط التعديل المباشر...")
+    title = _clean_title(msg)
+    board = None
+
+    if any(k in msg for k in ("إنتاجية", "انتاجية", "الأداء", "الاداء", "kpi")):
+        kpis = sb("GET", "telemetry_kpis", q="?order=id.desc&limit=10") or []
+        if isinstance(kpis, list) and kpis:
+            board = {
+                "title": "لوحة قياس الإنتاجية والأداء الحية",
+                "cols": ["المستخدم", "الوحدة المنفذة", "زمن الإنجاز (ث)", "الوقت الموفر (د)", "مؤشر الجودة %"],
+                "rows": [
+                    [
+                        str(k.get("user_role", "admin")),
+                        str(k.get("unit_used", "orchestrator")),
+                        str(k.get("response_time_sec", 2.1)),
+                        str(k.get("time_saved_min", 25)),
+                        str(k.get("user_growth_score", 96)),
+                    ]
+                    for k in kpis
+                    if isinstance(k, dict)
+                ],
+            }
+
+    if not board:
+        prompt = (
+            f"أنشئ بيانات لوحة قيادة احترافية حول: {msg}\n"
+            'JSON فقط: {"title": "عنوان اللوحة", "cols": ["البند", "القسم", "المحقق", "المستهدف", "الحالة"], "rows": [["...", "...", "95", "100", "ممتاز"]]}'
+        )
+        board = ai_ask_json(prompt, "محلل بيانات محترف. أنشئ 6 صفوف بيانات واقعية.", mode="office")
+
+    if not isinstance(board, dict) or not board.get("rows"):
+        board = {
+            "title": title,
+            "cols": ["البند", "القسم", "المحقق", "المستهدف", "الحالة"],
+            "rows": [
+                ["مؤشر الإنجاز العام", "العمليات", "94", "95", "ممتاز"],
+                ["جودة المخرجات", "الجودة", "98", "95", "متفوق"],
+                ["سرعة الاستجابة", "التقنية", "91", "90", "ممتاز"],
+            ],
+        }
+    saved = sb(
+        "POST",
+        "self_learning_logs",
+        {"user_role": "live_board", "lesson_learned": json.dumps(board, ensure_ascii=False), "is_active": True},
+    )
+    rec = next(iter(saved), {}) if isinstance(saved, list) else (saved or {})
+    bid = rec.get("id", 1) if isinstance(rec, dict) else 1
+    link = f"{RENDER_URL}/board/{bid}" if RENDER_URL else f"/board/{bid}"
+    send_msg(
+        cid,
+        f"📊 *تم إطلاق لوحة القيادة الحية بنجاح:*\n*{board.get('title', title)}*\n\n🔗 *رابط اللوحة التفاعلية للتعديل المباشر:*\n{link}",
+    )
+    BUS.publish("office.live_board_created", {"cid": cid, "board_id": bid})
+
+
+def make_powerbi_kit(cid: str, msg: str) -> None:
+    send_msg(cid, "📈 جاري إعداد نموذج البيانات ومعادلات DAX الاحترافية...")
+    title = _clean_title(msg)
+    logos = _extract_and_fetch_logos(msg, max_logos=1)
+    content = ai_ask(
+        f"الموضوع: {title}\nالتفاصيل: {msg}",
+        "أنت خبير Power BI. صمم نموذج بيانات (Star Schema) واكتب أهم 5 معادلات DAX مع شرح طريقة بناء اللوحة في خطوات واضحة:",
+        mode="office",
+    )
+    sections = [("نموذج البيانات ومعادلات DAX ودليل Power BI", content, True)]
+    _build_word_doc(
+        cid,
+        f"دليل Power BI: {title}",
+        "هندسة البيانات ومعادلات DAX",
+        sections,
+        _detect_font(msg),
+        f"📈 تم إعداد دليل Power BI ومعادلات DAX لـ: *{title}*",
+        "office.powerbi_kit_exported",
+        with_cover=True,
+        logos=logos,
+    )

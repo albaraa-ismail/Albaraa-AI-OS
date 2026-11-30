@@ -1,22 +1,35 @@
-import re
-import os
-import json
-import time
 import base64
+import json
+import os
+import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
+
 import requests
 
 from core.config import (
-    SB_URL, SB_KEY, GREEN_ID, GREEN_TOKEN, GREEN_BASE,
-    GEM_KEYS, GROQ_KEYS, SAMBA_KEYS, COHERE_KEYS, OR_KEYS,
-    CF_ACCOUNT, CF_TOKEN, URLS, rotated_keys, ADMIN_PHONE
+    ADMIN_PHONE,
+    CF_ACCOUNT,
+    CF_TOKEN,
+    COHERE_KEYS,
+    GEM_KEYS,
+    GREEN_BASE,
+    GREEN_ID,
+    GREEN_TOKEN,
+    GROQ_KEYS,
+    OR_KEYS,
+    SAMBA_KEYS,
+    SB_KEY,
+    SB_URL,
+    URLS,
+    rotated_keys,
 )
-from core.failover_cache import SMART_CACHE, FAILOVER
 from core.event_bus import BUS
+from core.failover_cache import FAILOVER, SMART_CACHE
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "Albaraa-AI-OS/4.7-Agents"})
+SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; ResearchEngine/2.0)"})
 DEFAULT_TIMEOUT = 55
 
 GEMINI_BASE_URL = URLS["gemini"]
@@ -25,14 +38,14 @@ _rotated = rotated_keys
 _ALERTED_KEYS: set[str] = set()
 
 MODE_ROUTING: dict[str, list[str]] = {
-    "agent_fast": ["cohere", "openrouter", "gemini"],
-    "agent_deep": ["cohere", "openrouter", "gemini"],
-    "arabic": ["cohere", "openrouter", "gemini"],
-    "fast": ["cohere", "openrouter", "gemini"],
-    "general": ["cohere", "openrouter", "gemini"],
-    "reasoning": ["cohere", "openrouter", "gemini"],
-    "coding": ["cohere", "openrouter", "gemini"],
-    "office": ["cohere", "openrouter", "gemini"],
+    "agent_fast": ["groq_fast", "cohere", "gemini", "openrouter"],
+    "agent_deep": ["groq", "samba", "cohere", "gemini", "openrouter"],
+    "arabic": ["cohere", "groq", "gemini", "samba", "openrouter"],
+    "fast": ["groq_fast", "gemini", "cohere", "openrouter"],
+    "general": ["groq", "cohere", "gemini", "samba", "openrouter"],
+    "reasoning": ["samba", "groq", "gemini", "cohere", "openrouter"],
+    "coding": ["groq", "samba", "gemini", "openrouter"],
+    "office": ["groq", "cohere", "samba", "gemini", "openrouter"],
 }
 
 GEMINI_MODELS = ("gemini-flash-latest",)
@@ -53,11 +66,24 @@ KEY_POOLS: dict[str, list[str]] = {
     "openrouter": OR_KEYS,
 }
 
+NO_BRANDING_RULE = (
+    "قاعدة صارمة: لا تذكر اسم المنظومة (Albaraa-AI-OS أو البراء) أو اسم البوت أو المطور في المخرجات أو التذييلات، "
+    "ولا تكتب عبارات مثل 'تم الإعداد بواسطة...' إلا إذا طلب المستخدم ذلك صراحةً في سؤاله. اكتب المحتوى مباشرة."
+)
+
+
+def _sanitize_output(text: str, user_prompt: str) -> str:
+    if not text:
+        return text
+    if any(k in user_prompt.lower() for k in ("albaraa", "البراء", "منظومة")):
+        return text
+    cleaned = re.sub(r"(?i)\bAlbaraa[\-\s]?AI[\-\s]?OS\b", "النظام", text)
+    cleaned = re.sub(r"(?:تم الإعداد بواسطة|بواسطة منظومة|منظومة البراء)[^\n\.]*", "", cleaned)
+    return cleaned.strip()
+
 
 def _url(*parts: str) -> str:
     return "https" + ":" + "//" + "".join(parts)
-
-
 def _notify_key_depleted(tag: str, detail: str) -> None:
     if tag in _ALERTED_KEYS:
         return
@@ -122,7 +148,6 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
     instances = get_green_instances()
     if not instances or not chat_id:
         return None
-
     target = chat_id if "@" in chat_id else f"{chat_id}@c.us"
     base = GREEN_BASE.rstrip("/")
 
@@ -155,11 +180,14 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
             continue
 
     return None
-
-
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
-    return ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
-def _post(url: str, payload: dict[str, Any], headers: Optional[dict[str, str]] = None, tag: str = "") -> tuple[Optional[dict[str, Any]], int]:
+    full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
+    return [{"role": "system", "content": full_sys}, {"role": "user", "content": prompt}]
+
+
+def _post(
+    url: str, payload: dict[str, Any], headers: Optional[dict[str, str]] = None, tag: str = ""
+) -> tuple[Optional[dict[str, Any]], int]:
     try:
         res = SESSION.post(url, headers=headers or {"Content-Type": "application/json"}, json=payload, timeout=DEFAULT_TIMEOUT)
         if res.status_code == 200:
@@ -171,12 +199,14 @@ def _post(url: str, payload: dict[str, Any], headers: Optional[dict[str, str]] =
         return None, 0
 
 
-def _ask_openai_compat(provider: str, key: str, prompt: str, system: str, temp: float, max_tokens: int) -> tuple[Optional[str], int]:
+def _ask_openai_compat(
+    provider: str, key: str, prompt: str, system: str, temp: float, max_tokens: int
+) -> tuple[Optional[str], int]:
     url, model = OPENAI_COMPAT[provider]
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     if provider == "openrouter":
         headers["HTTP-Referer"] = "https://onrender.com"
-        headers["X-Title"] = "Albaraa-AI-OS"
+        headers["X-Title"] = "ResearchEngine"
     payload = {"model": model, "messages": _messages(prompt, system), "temperature": temp, "max_tokens": max_tokens}
     data, status = _post(url, payload, headers, provider)
     try:
@@ -191,12 +221,12 @@ def _ask_openai_compat(provider: str, key: str, prompt: str, system: str, temp: 
 
 
 def _ask_gemini(key: str, prompt: str, system: str, temp: float, max_tokens: int) -> tuple[Optional[str], int]:
+    full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     payload: dict[str, Any] = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": temp, "maxOutputTokens": max_tokens},
+        "systemInstruction": {"parts": [{"text": full_sys}]},
     }
-    if system:
-        payload["systemInstruction"] = {"parts": [{"text": system}]}
 
     last_status = 0
     for model in GEMINI_MODELS:
@@ -219,7 +249,12 @@ def _ask_gemini(key: str, prompt: str, system: str, temp: float, max_tokens: int
 
 def _ask_cohere(key: str, prompt: str, system: str, temp: float, max_tokens: int) -> tuple[Optional[str], int]:
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    payload = {"model": "command-a-03-2025", "messages": _messages(prompt, system), "temperature": temp, "max_tokens": max_tokens}
+    payload = {
+        "model": "command-a-03-2025",
+        "messages": _messages(prompt, system),
+        "temperature": temp,
+        "max_tokens": max_tokens,
+    }
     data, status = _post(URLS["cohere"], payload, headers, "cohere")
     try:
         content = (data or {}).get("message", {}).get("content")
@@ -267,6 +302,7 @@ def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tok
             res, status = _ask_cohere(key, prompt, system, temp, max_tokens)
         else:
             res, status = None, 0
+
         if res:
             if hasattr(FAILOVER, "record_success"):
                 FAILOVER.record_success(key_tag)
@@ -292,21 +328,20 @@ def ai_ask(
     if use_cache:
         cached = SMART_CACHE.get(prompt, system, mode)
         if cached:
-            return cached
+            return _sanitize_output(cached, prompt)
 
     providers = MODE_ROUTING.get(mode, MODE_ROUTING["general"])
     for provider in providers:
         reply = _call_provider(provider, prompt, system, temperature, max_tokens)
         if reply:
+            clean_reply = _sanitize_output(reply, prompt)
             if use_cache:
-                SMART_CACHE.set(prompt, system, mode, reply)
+                SMART_CACHE.set(prompt, system, mode, clean_reply)
             if hasattr(BUS, "publish"):
                 BUS.publish("ai_response", {"provider": provider, "mode": mode})
-            return reply
+            return clean_reply
 
     return "عذراً، جميع محركات الذكاء الاصطناعي مشغولة حالياً. يرجى المحاولة بعد قليل."
-
-
 def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "") -> Optional[str]:
     if not GEM_KEYS:
         return None
@@ -378,6 +413,8 @@ def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict
         return json.loads(cleaned)
     except Exception:
         return {"raw_response": raw, "parse_error": True}
+
+
 def check_providers_health() -> dict[str, bool]:
     return {
         "gemini": bool(GEM_KEYS),

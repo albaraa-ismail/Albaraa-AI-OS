@@ -1,10 +1,11 @@
-from concurrent.futures import ThreadPoolExecutor
 import re
-from typing import Any
+from concurrent.futures import ThreadPoolExecutor
+
 import httpx
 import pendulum
 from bs4 import BeautifulSoup
 from hijridate import Gregorian
+
 from core.core_ai import ai_ask
 
 try:
@@ -29,6 +30,11 @@ try:
     import arxiv
 except ImportError:
     arxiv = None
+
+try:
+    from semanticscholar import SemanticScholar
+except ImportError:
+    SemanticScholar = None
 
 try:
     import trafilatura
@@ -66,12 +72,14 @@ def _scrape_url(url: str, max_chars: int = 2000) -> str:
             return text[:max_chars]
     except Exception:
         return ""
+
+
 class ResearchAgent:
-    """محرك المعرفة الشامل: يدمج الويب، الموسوعات، الأسواق المالية، والأبحاث العلمية بالتوازي."""
+    """محرك المعرفة الشامل: يدمج الويب، الموسوعات، الأسواق المالية، والأبحاث المحكّمة بالتوازي."""
 
     def __init__(self) -> None:
-        self.wiki_ar = wikipediaapi.Wikipedia(user_agent="AlbaraaAIOS/3.4", language="ar") if wikipediaapi else None
-        self.wiki_en = wikipediaapi.Wikipedia(user_agent="AlbaraaAIOS/3.4", language="en") if wikipediaapi else None
+        self.wiki_ar = wikipediaapi.Wikipedia(user_agent="AcademicResearchBot/2.0", language="ar") if wikipediaapi else None
+        self.wiki_en = wikipediaapi.Wikipedia(user_agent="AcademicResearchBot/2.0", language="en") if wikipediaapi else None
 
     def search_web(self, query: str, max_results: int = 5) -> list[dict[str, str]]:
         if DDGS is None:
@@ -87,7 +95,8 @@ class ResearchAgent:
                         "href": str(item.get("href", "")).strip(),
                         "body": str(item.get("body", "")).strip(),
                     }
-                    for item in raw if item.get("href")
+                    for item in raw
+                    if item.get("href")
                 ]
         except Exception as exc:
             print(f"Search Err: {exc}", flush=True)
@@ -108,7 +117,6 @@ class ResearchAgent:
         except Exception:
             pass
         return ""
-
     def _fetch_market_snapshot(self, query: str) -> str:
         if yf is None:
             return ""
@@ -142,18 +150,40 @@ class ResearchAgent:
                 continue
         return "📈 [بيانات الأسواق الحية]:\n" + "\n".join(lines) if lines else ""
 
-    def _fetch_arxiv(self, query: str) -> str:
-        if arxiv is None:
+    def _fetch_academic_papers(self, query: str) -> str:
+        is_sci = any(
+            k in query.lower()
+            for k in ("بحث", "علمي", "دراسة", "ورقة", "أكاديمي", "مراجع", "خوارزمية", "paper", "arxiv", "research")
+        )
+        if not is_sci:
             return ""
-        if not any(k in query.lower() for k in ("بحث علمي", "دراسة", "ورقة علمية", "ذكاء اصطناعي", "خوارزمية", "paper", "arxiv", "research")):
-            return ""
-        try:
-            en_q = ai_ask(query, "2 English scientific keywords only:", mode="fast").strip()
-            search = arxiv.Search(query=en_q, max_results=2, sort_by=arxiv.SortCriterion.Relevance)
-            papers = [f"• {r.title} ({r.published.year}): {r.summary[:350]}..." for r in search.results()]
-            return "🔬 [أحدث الأوراق العلمية - ArXiv]:\n" + "\n".join(papers) if papers else ""
-        except Exception:
-            return ""
+
+        papers = []
+        en_q = ai_ask(query, "Translate to 3 English academic keywords only:", mode="fast").strip()
+        en_q = re.sub(r"[^a-zA-Z0-9\s]", "", en_q).strip() or "Artificial Intelligence"
+
+        if arxiv is not None:
+            try:
+                client = arxiv.Client()
+                search = arxiv.Search(query=en_q, max_results=2, sort_by=arxiv.SortCriterion.Relevance)
+                for r in client.results(search):
+                    yr = r.published.year if r.published else 2025
+                    papers.append(f"• [ArXiv] {r.title} ({yr}): {r.summary[:300]}...")
+            except Exception:
+                pass
+
+        if SemanticScholar is not None:
+            try:
+                sch = SemanticScholar(timeout=7)
+                results = sch.search_paper(en_q, limit=2)
+                for item in results:
+                    if item.title and item.year:
+                        abstract = (item.abstract or "")[:280]
+                        papers.append(f"• [SemanticScholar] {item.title} ({item.year}): {abstract}...")
+            except Exception:
+                pass
+
+        return "🔬 [أحدث الدراسات والأوراق المحكّمة]:\n" + "\n".join(papers) if papers else ""
 
     def _enrich_sources(self, sources: list[dict[str, str]]) -> list[dict[str, str]]:
         top_urls = [s["href"] for s in sources[:3]]
@@ -169,7 +199,7 @@ class ResearchAgent:
             f_web = executor.submit(self.search_web, query, max_results)
             f_wiki = executor.submit(self._fetch_wikipedia, query)
             f_mkt = executor.submit(self._fetch_market_snapshot, query)
-            f_sci = executor.submit(self._fetch_arxiv, query)
+            f_sci = executor.submit(self._fetch_academic_papers, query)
 
             sources = f_web.result()
             wiki_ctx = f_wiki.result()
@@ -193,7 +223,12 @@ class ResearchAgent:
             f"أنت باحث استقصائي ومدقق حقائق. التاريخ الفعلي اليوم: {_today_stamp()}.\n"
             "استخلص الحقائق والأرقام المؤكدة من المصادر الحية المرفقة فقط، ووثّق كل معلومة برقم المرجع [1] أو [2] بأسلوب عربي احترافي موجز."
         )
-        synthesis = ai_ask(f"موضوع البحث: {query}\n\nالمصادر الحية المجمعة:\n{full_evidence}", sys_prompt, temperature=0.2, mode="arabic")
+        synthesis = ai_ask(
+            f"موضوع البحث: {query}\n\nالمصادر الحية المجمعة:\n{full_evidence}",
+            sys_prompt,
+            temperature=0.2,
+            mode="arabic",
+        )
         citations = "\n".join(f"• [{i}] {s['title']} — {s['href']}" for i, s in enumerate(enriched, 1))
         footer = f"\n\n🔗 *المصادر الموثقة:*\n{citations}" if citations else ""
         return f"📚 *نتائج البحث الحي وتدقيق المراجع ({_today_stamp()}):*\n\n{synthesis}{footer}"

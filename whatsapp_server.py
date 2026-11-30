@@ -35,7 +35,7 @@ AHMED_PHONE = os.environ.get("AHMED_PHONE", PARTNER_PHONE or "")
 TARGET_GROUP = os.environ.get("ALLOWED_GROUP", ALLOWED_GROUP or "120363413772983962@g.us")
 
 app = Flask(__name__)
-EXECUTOR = ThreadPoolExecutor(max_workers=2)
+EXECUTOR = ThreadPoolExecutor(max_workers=3)
 SEEN: set[str] = set()
 LAST_TASK: dict[str, str] = {}
 
@@ -163,7 +163,7 @@ def live_board(bid: int):
     <style>body{{font-family:'Cairo',sans-serif;background:#0b1120;color:#f8fafc;user-select:none}}input,textarea{{user-select:text}}</style></head>
     <body oncontextmenu='return false;' class='p-4 md:p-8 max-w-7xl mx-auto'>
       <div class='flex flex-wrap justify-between items-center gap-4 mb-6 bg-slate-900/90 border border-slate-800 p-5 rounded-2xl shadow-xl'>
-        <div><span class='text-xs font-semibold px-2.5 py-1 rounded-full bg-sky-500/10 text-sky-400 border border-sky-500/20'>لوحة بيانات تفاعلية</span>
+        <div><span class='text-xs font-semibold px-2.5 py-1 rounded-full bg-sky-500/10 text-sky-400 border border-sky-500/20'>لوحة بيانات تفاعلية حية</span>
         <h1 class='text-2xl font-bold mt-2 text-white'>📊 {title}</h1></div>
         <a href='/board/{bid}/export' class='bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-4 py-2.5 rounded-xl text-sm shadow transition'>📥 تصدير Excel</a>
       </div>
@@ -174,20 +174,30 @@ def live_board(bid: int):
       </div>
       <div class='bg-gradient-to-l from-slate-900 to-indigo-950/40 border border-indigo-500/30 p-5 rounded-2xl mb-6 shadow-lg'>
         <form method='POST' class='flex flex-col md:flex-row gap-3'>
-          <input name='q' placeholder='اكتب التعديل المطلوب على الجدول...' class='flex-1 bg-slate-950/80 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-sky-500' required>
+          <input name='q' placeholder='اكتب التعديل المطلوب على الجدول (مثال: أضف صف جديد أو عدل النسبة)...' class='flex-1 bg-slate-950/80 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-sky-500' required>
           <button name='action' value='chat' class='bg-sky-600 hover:bg-sky-500 text-white font-bold px-6 py-3 rounded-xl text-sm transition'>⚡ تطبيق التعديل</button>
         </form>{reply_banner}
       </div>
-      <div class='bg-slate-900 border border-slate-800 p-5 rounded-2xl mb-6'><h3 class='text-sm font-bold text-slate-300 mb-3'>📈 التحليل البصري الفوري</h3><div class='h-64'><canvas id='kpiChart'></canvas></div></div>
+      <div class='grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6'>
+        <div class='lg:col-span-2 bg-slate-900 border border-slate-800 p-5 rounded-2xl'><h3 class='text-sm font-bold text-slate-300 mb-3'>📈 التحليل العمودي للمؤشرات</h3><div class='h-64'><canvas id='kpiChart'></canvas></div></div>
+        <div class='bg-slate-900 border border-slate-800 p-5 rounded-2xl'><h3 class='text-sm font-bold text-slate-300 mb-3'>🍩 التوزيع النسبي</h3><div class='h-64'><canvas id='pieChart'></canvas></div></div>
+      </div>
       <div class='bg-slate-900 border border-slate-800 p-5 rounded-2xl mb-6'><h3 class='text-sm font-bold text-slate-300 mb-3'>➕ إضافة سجل يدوي</h3><form method='POST' class='flex flex-wrap items-end gap-3'>{add_inputs}<button name='action' value='add' class='bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-5 py-2 rounded-lg text-sm'>حفظ</button></form></div>
       <div class='bg-slate-900 border border-slate-800 rounded-2xl overflow-x-auto'>
         <table class='w-full text-right border-collapse'><thead><tr class='bg-slate-950 text-slate-300 text-xs uppercase'>{headers_html}<th class='p-3 border-b border-slate-800'>تحكم</th></tr></thead><tbody>{rows_html}</tbody></table>
       </div>
       <script>
+        const lbls = {json.dumps(labels, ensure_ascii=False)};
+        const vals = {json.dumps(values)};
         new Chart(document.getElementById('kpiChart'), {{
           type: 'bar',
-          data: {{ labels: {json.dumps(labels, ensure_ascii=False)}, datasets: [{{ label: 'القيمة / المؤشر', data: {json.dumps(values)}, backgroundColor: 'rgba(56,189,248,0.75)', borderColor: '#38bdf8', borderWidth: 1, borderRadius: 6 }}] }},
+          data: {{ labels: lbls, datasets: [{{ label: 'القيمة / المؤشر', data: vals, backgroundColor: 'rgba(56,189,248,0.8)', borderColor: '#38bdf8', borderWidth: 1, borderRadius: 6 }}] }},
           options: {{ responsive: true, maintainAspectRatio: false, plugins: {{ legend: {{ labels: {{ color: '#cbd5e1' }} }} }}, scales: {{ x: {{ ticks: {{ color: '#94a3b8' }} }}, y: {{ ticks: {{ color: '#94a3b8' }}, grid: {{ color: '#1e293b' }} }} }} }}
+        }});
+        new Chart(document.getElementById('pieChart'), {{
+          type: 'doughnut',
+          data: {{ labels: lbls, datasets: [{{ data: vals, backgroundColor: ['#38bdf8','#10b981','#f59e0b','#8b5cf6','#ec4899','#06b6d4'], borderWidth: 0 }}] }},
+          options: {{ responsive: true, maintainAspectRatio: false, plugins: {{ legend: {{ position: 'bottom', labels: {{ color: '#cbd5e1', font: {{ size: 11 }} }} }} }} }}
         }});
       </script>
     </body></html>"""
@@ -212,8 +222,6 @@ def export_board(bid: int):
     wb.save(buf)
     buf.seek(0)
     return send_file(buf, as_attachment=True, download_name=f"Dashboard_{bid}.xlsx")
-
-
 @app.route("/site/<int:sid>", methods=["GET", "POST"])
 def live_site(sid: int):
     record = _get_record(sid)
@@ -329,8 +337,6 @@ def _is_authorized(cid: str, sender: str) -> bool:
 def _run_with_tip(fn, cid: str, task: str) -> None:
     fn(cid, task)
     send_msg(cid, "💡 *لتعديل هذا المخرج وإعادة إنتاجه فوراً وفق ملاحظتك، أرسل:*\n`تعديل: [اكتب التعديل المطلوب هنا]`")
-
-
 def _handle_admin_commands(cid: str, clean: str) -> bool:
     if clean in ("فحص المفاتيح", "المفاتيح", "الرصيد"):
         send_msg(cid, "🔍 جاري فحص جميع المفاتيح والأرصدة المسجلة في النظام...")
@@ -358,6 +364,8 @@ def _handle_admin_commands(cid: str, clean: str) -> bool:
                 handler(int(pid_str))
             return True
     return False
+
+
 def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from_voice: bool = False) -> None:
     clean = txt.strip()
     user_tag = sname.strip() if sname and sname.strip() != "User" else ("admin" if is_admin else "partner")
@@ -387,16 +395,14 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
     LAST_TASK[cid] = clean
     low_clean = clean.lower()
 
-    if len(clean) > 220 or any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية", "فريق وكلاء")):
-        if any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي")):
-            EXECUTOR.submit(safe_run, _run_with_tip, make_word, cid, clean)
-        else:
-            EXECUTOR.submit(safe_run, run_task, cid, clean, user_tag, sname)
-        return
-
     explicit_doc = any(low_clean.startswith(p) for p in ("صمم", "انشئ", "أنشئ", "سوي", "اعمل", "اكتب تقرير", "ملف وورد", "تقرير وورد", "لوحة", "عرض"))
     if from_voice and not explicit_doc:
         EXECUTOR.submit(safe_run, run_task, cid, clean, user_tag, sname)
+        return
+
+    # فحص طلبات التصدير والملفات أولاً مهما كان طول الرسالة
+    if any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية")):
+        EXECUTOR.submit(safe_run, _run_with_tip, make_word, cid, clean)
         return
 
     task_routes = [
@@ -437,8 +443,6 @@ def _send_generated_image(cid: str, task: str) -> None:
         files={"file": ("design.png", img_bytes, "image/png")},
         timeout=30,
     )
-
-
 def _build_live_site(cid: str, task: str) -> None:
     send_msg(cid, "🌐 جاري تصميم وبرمجة الموقع وتجهيز رابط المعاينة والتعديل المباشر...")
     prompt = (

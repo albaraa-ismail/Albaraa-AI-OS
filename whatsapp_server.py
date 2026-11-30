@@ -1,13 +1,10 @@
-import io
-import os
-import json
-import time
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import io
+import json
+import os
+import time
 from typing import Any, Optional
-import requests
-from flask import Flask, jsonify, request, send_file
-from openpyxl import Workbook
 
 from channels.robotics_bridge import ROBOTICS_BRIDGE
 from core.auto_scheduler import (
@@ -20,10 +17,13 @@ from core.auto_scheduler import (
 from core.config import ADMIN_PHONE, ALLOWED_GROUP, GITHUB_API, GITHUB_TOKEN, PARTNER_PHONE, RENDER_URL
 from core.core_ai import ai_ask, ai_ask_json, ai_generate_image, inspect_api_keys_report, sb
 from core.orchestrator import run_task, send_msg
+from flask import Flask, jsonify, request, send_file
 from multimodal.media_maker import make_voice_note
 from multimodal.media_reader import read_media_from_url, transcribe_voice_note
 from multimodal.office_tools import make_excel, make_kpi, make_live_powerbi, make_powerbi_kit, make_pptx, make_word
 from multimodal.pro_capabilities import make_pdf_report, run_pro_capability
+from openpyxl import Workbook
+import requests
 from security.audit_ledger import AUDIT_LEDGER
 from security.iam_gateway import IAM_GATEWAY
 from security.safe_guard import apply_saudi_governance, inspect_prompt_injection, safe_run
@@ -92,8 +92,6 @@ def _handle_board_post(board: dict[str, Any], cols: list[str], rows: list[list[A
             return ai_data.get("cols", cols), ai_data["rows"], f"✅ {ai_data.get('reply', 'تم تحديث البيانات بنجاح.')}"
         return cols, rows, "⚠️ تعذر معالجة التعديل حالياً، يرجى المحاولة مرة أخرى."
     return cols, rows, ""
-
-
 def _extract_chart_metrics(rows: list[list[Any]]) -> tuple[list[str], list[float], float, float]:
     labels = [str(next(iter(r), "")) for r in rows[:12] if r]
     values: list[float] = []
@@ -111,6 +109,8 @@ def _extract_chart_metrics(rows: list[list[Any]]) -> tuple[list[str], list[float
     avg_val = round(sum(values) / len(values), 1) if values else 0.0
     max_val = max(values) if values else 0.0
     return labels, values, avg_val, max_val
+
+
 @app.route("/board/<int:bid>", methods=["GET", "POST"])
 def live_board(bid: int):
     record = _get_record(bid)
@@ -200,8 +200,6 @@ def export_board(bid: int):
     wb.save(buf)
     buf.seek(0)
     return send_file(buf, as_attachment=True, download_name=f"Dashboard_{bid}.xlsx")
-
-
 @app.route("/site/<int:sid>", methods=["GET", "POST"])
 def live_site(sid: int):
     record = _get_record(sid)
@@ -254,6 +252,8 @@ def kpi_dashboard():
     <table class='w-full text-right'><thead class='bg-slate-950 text-slate-300 text-xs'>
     <tr><th class='p-3'>#</th><th class='p-3'>المستخدم</th><th class='p-3'>الوحدة</th><th class='p-3'>الزمن</th><th class='p-3'>الجودة</th></tr>
     </thead><tbody>{rows_html}</tbody></table></div></body></html>"""
+
+
 HELP_MENU = (
     "📌 *الخدمات والقدرات المتكاملة (58 قدرة تنفيذية وحاكمة):*\n\n"
     "1️⃣ *مستندات Word وبحوث أكاديمية:* اكتب (تقرير وورد عن... أو بحث علمي عن...)\n"
@@ -306,8 +306,6 @@ def _is_authorized(cid: str, sender: str) -> bool:
 def _run_with_tip(fn, cid: str, task: str) -> None:
     fn(cid, task)
     send_msg(cid, "💡 *لتعديل هذا المخرج وإعادة إنتاجه فوراً وفق ملاحظتك، أرسل:*\n`تعديل: [اكتب التعديل المطلوب هنا]`")
-
-
 def _handle_admin_commands(cid: str, clean: str) -> bool:
     if clean in ("فحص المفاتيح", "المفاتيح", "الرصيد"):
         send_msg(cid, "🔍 جاري فحص جميع المفاتيح والأرصدة المسجلة في النظام...")
@@ -335,6 +333,8 @@ def _handle_admin_commands(cid: str, clean: str) -> bool:
                 handler(int(pid_str))
             return True
     return False
+
+
 def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from_voice: bool = False) -> None:
     clean = txt.strip()
     user_tag = sname.strip() if sname and sname.strip() != "User" else ("admin" if is_admin else "partner")
@@ -348,7 +348,7 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
 
     for prefix in ("تعديل:", "ملاحظة:", "قاعدة:", "تغذية راجعة:"):
         if clean.startswith(prefix):
-            note = clean[len(prefix):].strip()
+            note = clean[len(prefix) :].strip()
             if not note:
                 send_msg(cid, "⚠️ اكتب ملاحظتك بعد الكلمة المفتاحية، مثال:\n`تعديل: اجعل التقرير مختصراً مع إضافة أمثلة واقعية`")
                 return
@@ -414,8 +414,6 @@ def _send_generated_image(cid: str, task: str) -> None:
         files={"file": ("design.png", img_bytes, "image/png")},
         timeout=30,
     )
-
-
 def _build_live_site(cid: str, task: str) -> None:
     send_msg(cid, "🌐 جاري تصميم وبرمجة الموقع وتجهيز رابط المعاينة والتعديل المباشر...")
     prompt = (
@@ -493,6 +491,68 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
     low_cap = caption.lower()
 
     if caption and (any(k in low_cap for k in PROJECT_REQ_TRIGGERS) or any(k in low_cap for k in EXPORT_KEYWORDS)):
-        user_tag = sname.strip() if sname and sname.strip() != "User" else ("admin" if is_admin else "partner")
         full_brief = (
             f"توجيه المالك: {caption}\n\n"
+            f"المتطلبات والبيانات المستخرجة من المرفق:\n{analysis}"
+        )
+        _dispatch_smart(cid, full_brief, sname, is_admin)
+    else:
+        send_msg(cid, f"👁️ *تحليل المرفق:*\n\n{analysis}")
+
+
+@app.route("/", methods=["GET"])
+def health_check():
+    return jsonify({"status": "running", "service": "WhatsApp AI Agent"}), 200
+
+
+@app.route("/webhook", methods=["POST"])
+def green_api_webhook():
+    body = request.get_json(silent=True) or {}
+    wh_type = body.get("typeWebhook", "")
+
+    if wh_type not in VALID_WEBHOOKS:
+        return jsonify({"status": "ignored_event"}), 200
+
+    mid = body.get("idMessage", "")
+    if _mark_seen(mid):
+        return jsonify({"status": "duplicate"}), 200
+
+    sender_data = body.get("senderData") or {}
+    cid = sender_data.get("chatId", "")
+    sender = sender_data.get("sender", "") or cid
+    sname = sender_data.get("senderName", "User")
+
+    if not _is_authorized(cid, sender):
+        return jsonify({"status": "unauthorized"}), 200
+
+    mdata = body.get("messageData") or {}
+    mtype = mdata.get("typeMessage", "")
+    is_admin = _is_owner(cid, sender)
+
+    if mtype in MEDIA_TYPES:
+        EXECUTOR.submit(safe_run, _handle_media_message, cid, mdata, sname, is_admin)
+        return jsonify({"status": "media_queued"}), 200
+
+    txt = ""
+    if mtype == "textMessage":
+        txt = (mdata.get("textMessageData") or {}).get("textMessage", "")
+    elif mtype == "extendedTextMessage":
+        txt = (mdata.get("extendedTextMessageData") or {}).get("text", "")
+
+    txt = txt.strip()
+    if not txt:
+        return jsonify({"status": "empty_text"}), 200
+
+    if txt.startswith(BOT_PREFIXES):
+        return jsonify({"status": "bot_self_message"}), 200
+
+    if not inspect_prompt_injection(txt, cid).get("is_safe", True):
+        send_msg(cid, "🛡️ تم حظر الطلب لمخالفته ضوابط الحماية والحوكمة.")
+        return jsonify({"status": "blocked"}), 200
+
+    _dispatch_smart(cid, txt, sname, is_admin=is_admin)
+    return jsonify({"status": "ok"}), 200
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))

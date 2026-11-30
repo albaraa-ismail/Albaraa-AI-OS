@@ -1,4 +1,5 @@
 import re
+import os
 import json
 import time
 import base64
@@ -56,6 +57,35 @@ def _url(*parts: str) -> str:
     return "https" + ":" + "//" + "".join(parts)
 
 
+def get_green_instances() -> list[tuple[str, str]]:
+    instances: list[tuple[str, str]] = []
+    seen_ids: set[str] = set()
+
+    raw_ids = [x.strip() for x in str(GREEN_ID or "").split(",") if x.strip()]
+    raw_toks = [x.strip() for x in str(GREEN_TOKEN or "").split(",") if x.strip()]
+    for gid, gtok in zip(raw_ids, raw_toks):
+        if gid not in seen_ids:
+            instances.append((gid, gtok))
+            seen_ids.add(gid)
+
+    for idx in range(2, 11):
+        gid = (os.environ.get(f"GREEN_API_ID_{idx}") or os.environ.get(f"GREEN_ID_{idx}") or "").strip()
+        gtok = (os.environ.get(f"GREEN_API_TOKEN_{idx}") or os.environ.get(f"GREEN_TOKEN_{idx}") or "").strip()
+        if gid and gtok and gid not in seen_ids:
+            instances.append((gid, gtok))
+            seen_ids.add(gid)
+
+    return instances
+
+
+def _build_green_url(base: str, gid: str, gtok: str, endpoint: str) -> str:
+    clean_base = base.rstrip("/")
+    if "waInstance" in clean_base:
+        root = clean_base.split("/waInstance")
+        return f"{root}/waInstance{gid}/{endpoint}/{gtok}"
+    return f"{clean_base}/waInstance{gid}/{endpoint}/{gtok}"
+
+
 def sb(method: str, table: str, data: Any = None, q: str = "") -> Any:
     method_upper = method.upper()
     fallback = [] if method_upper == "GET" else None
@@ -78,27 +108,45 @@ def sb(method: str, table: str, data: Any = None, q: str = "") -> Any:
 
 
 def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
-    if not GREEN_ID or not GREEN_TOKEN or not chat_id:
+    instances = get_green_instances()
+    if not instances or not chat_id:
         return None
+
     target = chat_id if "@" in chat_id else f"{chat_id}@c.us"
     base = GREEN_BASE.rstrip("/")
-    url = f"{base}/sendMessage/{GREEN_TOKEN}" if "waInstance" in base else f"{base}/waInstance{GREEN_ID}/sendMessage/{GREEN_TOKEN}"
-    try:
-        res = SESSION.post(url, json={"chatId": target, "message": text}, timeout=15)
-        if res.status_code == 200:
-            data = res.json()
-            print(f"OUT -> {target}: {json.dumps(data)}", flush=True)
-            return data
-        print(f"WA Err [{res.status_code}]: {res.text[:120]}", flush=True)
-    except Exception as exc:
-        print(f"WA Conn Err: {exc}", flush=True)
+
+    for gid, gtok in instances:
+        tag = f"green:{gid[-4:]}"
+        if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(tag):
+            continue
+
+        url = _build_green_url(base, gid, gtok, "sendMessage")
+        try:
+            res = SESSION.post(url, json={"chatId": target, "message": text}, timeout=15)
+            if res.status_code == 200:
+                data = res.json()
+                if hasattr(FAILOVER, "record_success"):
+                    FAILOVER.record_success(tag)
+                print(f"OUT [{gid[-4:]}] -> {target}: {json.dumps(data)}", flush=True)
+                return data
+
+            err_txt = res.text[:140]
+            print(f"WA Err [{gid[-4:]}] [{res.status_code}]: {err_txt}", flush=True)
+            if res.status_code in (466, 401, 403, 429) or "QUOTE_ALLOWED" in err_txt:
+                if hasattr(FAILOVER, "record_failure"):
+                    FAILOVER.record_failure(tag)
+                continue
+        except Exception as exc:
+            print(f"WA Conn Err [{gid[-4:]}]: {exc}", flush=True)
+            if hasattr(FAILOVER, "record_failure"):
+                FAILOVER.record_failure(tag)
+            continue
+
     return None
 
 
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
     return ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
-
-
 def _post(url: str, payload: dict[str, Any], headers: Optional[dict[str, str]] = None, tag: str = "") -> tuple[Optional[dict[str, Any]], int]:
     try:
         res = SESSION.post(url, headers=headers or {"Content-Type": "application/json"}, json=payload, timeout=DEFAULT_TIMEOUT)
@@ -109,6 +157,8 @@ def _post(url: str, payload: dict[str, Any], headers: Optional[dict[str, str]] =
     except Exception as exc:
         print(f"Conn Err [{tag}]: {exc}", flush=True)
         return None, 0
+
+
 def _ask_openai_compat(provider: str, key: str, prompt: str, system: str, temp: float, max_tokens: int) -> tuple[Optional[str], int]:
     url, model = OPENAI_COMPAT[provider]
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -205,7 +255,6 @@ def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tok
             res, status = _ask_cohere(key, prompt, system, temp, max_tokens)
         else:
             res, status = None, 0
-
         if res:
             if hasattr(FAILOVER, "record_success"):
                 FAILOVER.record_success(key_tag)
@@ -216,6 +265,8 @@ def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tok
         if idx < len(keys) - 1:
             time.sleep(0.5)
     return None
+
+
 def ai_ask(
     prompt: str,
     system: str = "",
@@ -313,8 +364,6 @@ def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict
         return json.loads(cleaned)
     except Exception:
         return {"raw_response": raw, "parse_error": True}
-
-
 def check_providers_health() -> dict[str, bool]:
     return {
         "gemini": bool(GEM_KEYS),
@@ -324,7 +373,7 @@ def check_providers_health() -> dict[str, bool]:
         "openrouter": bool(OR_KEYS),
         "cloudflare": bool(CF_ACCOUNT and CF_TOKEN),
         "supabase": bool(SB_URL and SB_KEY),
-        "green_api": bool(GREEN_ID and GREEN_TOKEN),
+        "green_api": bool(get_green_instances()),
     }
 
 
@@ -405,8 +454,20 @@ def inspect_api_keys_report() -> str:
         sb_st = "✅ مفعّل" if (SB_URL and SB_KEY) else "❌ ناقص"
         lines.append(f"  • *Supabase DB*: {sb_st}")
 
-        g_st = "✅ مفعّل" if (GREEN_ID and GREEN_TOKEN) else "❌ ناقص"
-        lines.append(f"  • *Green API*: {g_st}")
+        green_list = get_green_instances()
+        if green_list:
+            base = GREEN_BASE.rstrip("/")
+            for idx, (gid, gtok) in enumerate(green_list, 1):
+                try:
+                    st_url = _build_green_url(base, gid, gtok, "getStateInstance")
+                    gr = SESSION.get(st_url, timeout=8)
+                    state = gr.json().get("stateInstance", "unknown") if gr.status_code == 200 else f"Err {gr.status_code}"
+                    icon = "✅" if state == "authorized" else "⚠️"
+                    lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): {icon} {state}")
+                except Exception:
+                    lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): ⚠️ تعذر الفحص")
+        else:
+            lines.append("  • *Green API*: ❌ ناقص")
 
         return "\n".join(lines)
     except Exception as exc:

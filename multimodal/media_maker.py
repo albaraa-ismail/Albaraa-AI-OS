@@ -2,7 +2,13 @@ import asyncio
 import os
 import re
 import uuid
+from io import BytesIO
+
 import edge_tts
+import numpy as np
+from ddgs import DDGS
+from fake_useragent import UserAgent
+from PIL import Image, ImageDraw, ImageFont
 
 from core.config import FISH_KEY, MY_VOICE_ID, URLS
 from core.core_ai import SESSION, ai_ask
@@ -19,6 +25,112 @@ def _cleanup_file(path: str) -> None:
             os.remove(path)
         except OSError:
             pass
+
+
+def _make_transparent_bg(img: Image.Image, tolerance: int = 240) -> Image.Image:
+    """
+    تحويل الخلفية البيضاء في الشعارات إلى خلفية شفافة تلقائياً
+    لتندمج باحترافية في أغلفة Word وشرائح PowerPoint.
+    """
+    img = img.convert("RGBA")
+    data = np.array(img)
+    r, g, b, a = data.T
+    white_areas = (r > tolerance) & (g > tolerance) & (b > tolerance)
+    data[..., :-1][white_areas.T] = (255, 255, 255)
+    data[..., -1][white_areas.T] = 0
+    return Image.fromarray(data)
+
+
+def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -> str | None:
+    """
+    تبحث ديناميكياً في الإنترنت عن الشعار الرسمي لأي جهة تُذكر في الطلب
+    وتحفظه بصيغة PNG بخلفية شفافة.
+    """
+    if not entity_name or not entity_name.strip():
+        return None
+
+    os.makedirs(save_dir, exist_ok=True)
+    safe_name = "".join(c if c.isalnum() else "_" for c in entity_name.strip())
+    output_path = os.path.join(save_dir, f"{safe_name}.png")
+
+    if os.path.exists(output_path):
+        return output_path
+
+    ua = UserAgent()
+    headers = {"User-Agent": ua.random}
+
+    queries = [
+        f"{entity_name} official logo transparent png",
+        f"شعار {entity_name} الرسمي شفاف png",
+        f"{entity_name} logo png",
+    ]
+
+    for query in queries:
+        try:
+            with DDGS() as ddgs:
+                results = list(ddgs.images(query=query, max_results=6))
+
+            for item in results:
+                img_url = item.get("image")
+                if not img_url:
+                    continue
+                try:
+                    resp = SESSION.get(img_url, headers=headers, timeout=8)
+                    if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
+                        img = Image.open(BytesIO(resp.content))
+                        if img.width >= 120 and img.height >= 60:
+                            if img.mode != "RGBA":
+                                img = _make_transparent_bg(img)
+                            img.save(output_path, format="PNG")
+                            return output_path
+                except Exception:
+                    continue
+        except Exception as exc:
+            print(f"[Logo Fetcher Warning] {entity_name}: {exc}", flush=True)
+            continue
+
+    return None
+
+
+def fetch_topic_illustration(topic: str, save_dir: str = "/tmp/albaraa_visuals") -> str | None:
+    """
+    تجلب صورة توضيحية تقنية حقيقية عالية الجودة تناسب موضوع الشريحة أو البحث.
+    """
+    if not topic or not topic.strip():
+        return None
+
+    os.makedirs(save_dir, exist_ok=True)
+    safe_name = "".join(c if c.isalnum() else "_" for c in topic.strip()[:40])
+    output_path = os.path.join(save_dir, f"{safe_name}.jpg")
+
+    if os.path.exists(output_path):
+        return output_path
+
+    ua = UserAgent()
+    headers = {"User-Agent": ua.random}
+    query = f"{topic} technology architecture diagram infographic"
+
+    try:
+        with DDGS() as ddgs:
+            results = list(ddgs.images(query=query, max_results=5, size="Large"))
+
+        for item in results:
+            img_url = item.get("image")
+            if not img_url:
+                continue
+            try:
+                resp = SESSION.get(img_url, headers=headers, timeout=8)
+                if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
+                    img = Image.open(BytesIO(resp.content)).convert("RGB")
+                    if img.width >= 600 and img.height >= 350:
+                        img.save(output_path, format="JPEG", quality=90)
+                        return output_path
+            except Exception:
+                continue
+    except Exception as exc:
+        print(f"[Visual Fetcher Warning] {topic}: {exc}", flush=True)
+
+    return None
 
 
 async def _edge_tts_saudi(text: str, out_mp3: str, female: bool = False) -> None:
@@ -71,7 +183,6 @@ def make_voice_note(cid: str, msg: str) -> None:
 def make_sticker(cid: str, text_or_topic: str) -> None:
     import arabic_reshaper
     from bidi.algorithm import get_display
-    from PIL import Image, ImageDraw, ImageFont
 
     clean_txt = STICKER_TRIGGER_RE.sub("", text_or_topic.strip()).strip()[:30] or "تم الإنجاز"
     reshaped = get_display(arabic_reshaper.reshape(clean_txt))

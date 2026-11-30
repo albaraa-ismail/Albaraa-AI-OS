@@ -30,7 +30,10 @@ from security.safe_guard import apply_saudi_governance, inspect_prompt_injection
 from telemetry.benchmark_lab import run_benchmark_suite
 from telemetry.realtime_monitor import MONITOR
 
+OWNER_PHONE = os.environ.get("ADMIN_PHONE", ADMIN_PHONE or "966575475336")
 AHMED_PHONE = os.environ.get("AHMED_PHONE", PARTNER_PHONE or "")
+TARGET_GROUP = os.environ.get("ALLOWED_GROUP", ALLOWED_GROUP or "120363413772983962@g.us")
+
 app = Flask(__name__)
 EXECUTOR = ThreadPoolExecutor(max_workers=6)
 SEEN: set[str] = set()
@@ -92,6 +95,8 @@ def _handle_board_post(board: dict[str, Any], cols: list[str], rows: list[list[A
             return ai_data.get("cols", cols), ai_data["rows"], f"✅ {ai_data.get('reply', 'تم تحديث البيانات بنجاح.')}"
         return cols, rows, "⚠️ تعذر معالجة التعديل حالياً، يرجى المحاولة مرة أخرى."
     return cols, rows, ""
+
+
 def _extract_chart_metrics(rows: list[list[Any]]) -> tuple[list[str], list[float], float, float]:
     labels = [str(next(iter(r), "")) for r in rows[:12] if r]
     values: list[float] = []
@@ -109,8 +114,6 @@ def _extract_chart_metrics(rows: list[list[Any]]) -> tuple[list[str], list[float
     avg_val = round(sum(values) / len(values), 1) if values else 0.0
     max_val = max(values) if values else 0.0
     return labels, values, avg_val, max_val
-
-
 @app.route("/board/<int:bid>", methods=["GET", "POST"])
 def live_board(bid: int):
     record = _get_record(bid)
@@ -200,6 +203,8 @@ def export_board(bid: int):
     wb.save(buf)
     buf.seek(0)
     return send_file(buf, as_attachment=True, download_name=f"Dashboard_{bid}.xlsx")
+
+
 @app.route("/site/<int:sid>", methods=["GET", "POST"])
 def live_site(sid: int):
     record = _get_record(sid)
@@ -218,7 +223,6 @@ def live_site(sid: int):
         if any(tag in clean_html.lower() for tag in ("<html", "<body", "<div")):
             html_code = apply_saudi_governance("موقع", clean_html)
             sb("PATCH", "self_learning_logs", {"lesson_learned": html_code}, q=f"?id=eq.{sid}")
-
     edit_bar = (
         "<div id='live-editor-bar' dir='rtl' style='position:fixed;bottom:12px;left:12px;right:12px;z-index:99999;"
         "background:rgba(15,23,42,0.95);border:1px solid #334155;padding:10px 14px;border-radius:14px;display:flex;gap:8px;align-items:center;"
@@ -278,34 +282,44 @@ def _digits(jid: str) -> str:
     return "".join(filter(str.isdigit, str(jid or "").split("@", 1)))
 
 
+def _match_phone(num_str: str, target_phone: str) -> bool:
+    t_digits = _digits(target_phone)
+    if not num_str or not t_digits:
+        return False
+    return num_str == t_digits or (len(t_digits) >= 9 and num_str.endswith(t_digits[-9:]))
+
+
 def _is_owner(cid: str, sender: str) -> bool:
-    owner = ADMIN_PHONE or "966575475336"
-    c_num, s_num = _digits(cid), _digits(sender)
-    return any(n == owner or (len(owner) >= 9 and n.endswith(owner[-9:])) for n in (c_num, s_num) if n)
+    s_num = _digits(sender)
+    c_num = _digits(cid)
+    if "@g.us" in cid:
+        return _match_phone(s_num, OWNER_PHONE)
+    return _match_phone(s_num, OWNER_PHONE) or _match_phone(c_num, OWNER_PHONE)
+
+
+def _is_ahmed(sender: str) -> bool:
+    return _match_phone(_digits(sender), AHMED_PHONE)
 
 
 def _is_in_allowed_group(cid: str) -> bool:
-    return bool(ALLOWED_GROUP and cid and (cid == ALLOWED_GROUP or ALLOWED_GROUP in cid))
+    return bool(TARGET_GROUP and cid and cid.strip() == TARGET_GROUP.strip())
 
 
 def _is_authorized(cid: str, sender: str) -> bool:
     if not cid:
         return False
     if _is_in_allowed_group(cid):
-        if not sender:
-            return True
-        ahmed_digits = _digits(AHMED_PHONE)
-        s_num = _digits(sender)
-        is_ahmed = bool(ahmed_digits and s_num and (s_num == ahmed_digits or s_num.endswith(ahmed_digits[-9:])))
-        return _is_owner(cid, sender) or is_ahmed
-    if "@g.us" not in cid and _is_owner(cid, sender):
-        return True
+        return _is_owner(cid, sender) or _is_ahmed(sender)
+    if "@g.us" not in cid:
+        return _is_owner(cid, sender)
     return False
 
 
 def _run_with_tip(fn, cid: str, task: str) -> None:
     fn(cid, task)
     send_msg(cid, "💡 *لتعديل هذا المخرج وإعادة إنتاجه فوراً وفق ملاحظتك، أرسل:*\n`تعديل: [اكتب التعديل المطلوب هنا]`")
+
+
 def _handle_admin_commands(cid: str, clean: str) -> bool:
     if clean in ("فحص المفاتيح", "المفاتيح", "الرصيد"):
         send_msg(cid, "🔍 جاري فحص جميع المفاتيح والأرصدة المسجلة في النظام...")
@@ -333,8 +347,6 @@ def _handle_admin_commands(cid: str, clean: str) -> bool:
                 handler(int(pid_str))
             return True
     return False
-
-
 def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from_voice: bool = False) -> None:
     clean = txt.strip()
     user_tag = sname.strip() if sname and sname.strip() != "User" else ("admin" if is_admin else "partner")
@@ -414,6 +426,8 @@ def _send_generated_image(cid: str, task: str) -> None:
         files={"file": ("design.png", img_bytes, "image/png")},
         timeout=30,
     )
+
+
 def _build_live_site(cid: str, task: str) -> None:
     send_msg(cid, "🌐 جاري تصميم وبرمجة الموقع وتجهيز رابط المعاينة والتعديل المباشر...")
     prompt = (
@@ -439,7 +453,6 @@ def _push_to_github(cid: str, task: str) -> None:
     if not GITHUB_TOKEN:
         send_msg(cid, "⚠️ للرفع التلقائي على GitHub، أضف متغير `GITHUB_TOKEN` في إعدادات Render أولا، أو اطلب الكود وسأجهزه لك مباشرة.")
         return
-
     send_msg(cid, "📦 جاري تجهيز الملفات البرمجية ورفعها إلى حسابك في GitHub...")
     repo_name = f"project-{int(time.time())}"
     headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
@@ -520,8 +533,11 @@ def green_api_webhook():
 
     sender_data = body.get("senderData") or {}
     cid = sender_data.get("chatId", "")
-    sender = sender_data.get("sender", "") or cid
+    sender = sender_data.get("sender", "")
     sname = sender_data.get("senderName", "User")
+
+    if not sender and "@g.us" not in cid:
+        sender = cid
 
     if not _is_authorized(cid, sender):
         return jsonify({"status": "unauthorized"}), 200

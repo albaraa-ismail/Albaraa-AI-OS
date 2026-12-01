@@ -30,7 +30,7 @@ from core.failover_cache import FAILOVER, SMART_CACHE
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; ResearchEngine/2.0)"})
-DEFAULT_TIMEOUT = 55
+DEFAULT_TIMEOUT = 110
 
 GEMINI_BASE_URL = URLS["gemini"]
 GEM_KEY = next(iter(GEM_KEYS), "")
@@ -48,11 +48,11 @@ MODE_ROUTING: dict[str, list[str]] = {
     "office": ["groq", "cohere", "samba", "gemini", "openrouter"],
 }
 
-GEMINI_MODELS = ("gemini-flash-latest",)
+GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.5-flash-lite")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
-    "groq_fast": (URLS["groq_chat"], "llama-3.1-8b-instant"),
-    "groq": (URLS["groq_chat"], "llama-3.3-70b-versatile"),
+    "groq_fast": (URLS["groq_chat"], "openai/gpt-oss-20b"),
+    "groq": (URLS["groq_chat"], "openai/gpt-oss-120b"),
     "samba": (URLS["samba"], "Meta-Llama-3.3-70B-Instruct"),
     "openrouter": (URLS["openrouter"], "openrouter/free"),
 }
@@ -84,6 +84,8 @@ def _sanitize_output(text: str, user_prompt: str) -> str:
 
 def _url(*parts: str) -> str:
     return "https" + ":" + "//" + "".join(parts)
+
+
 def _notify_key_depleted(tag: str, detail: str) -> None:
     if tag in _ALERTED_KEYS:
         return
@@ -113,8 +115,6 @@ def get_green_instances() -> list[tuple[str, str]]:
             seen_ids.add(gid)
 
     return instances
-
-
 def _build_green_url(base: str, gid: str, gtok: str, endpoint: str) -> str:
     clean_base = base.rstrip("/")
     if "waInstance" in clean_base:
@@ -180,6 +180,8 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
             continue
 
     return None
+
+
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     return [{"role": "system", "content": full_sys}, {"role": "user", "content": prompt}]
@@ -218,8 +220,6 @@ def _ask_openai_compat(
     except (TypeError, AttributeError):
         pass
     return None, status
-
-
 def _ask_gemini(key: str, prompt: str, system: str, temp: float, max_tokens: int) -> tuple[Optional[str], int]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     payload: dict[str, Any] = {
@@ -315,8 +315,6 @@ def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tok
         if idx < len(keys) - 1:
             time.sleep(0.5)
     return None
-
-
 def ai_ask(
     prompt: str,
     system: str = "",
@@ -342,6 +340,8 @@ def ai_ask(
             return clean_reply
 
     return "عذراً، جميع محركات الذكاء الاصطناعي مشغولة حالياً. يرجى المحاولة بعد قليل."
+
+
 def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "") -> Optional[str]:
     if not GEM_KEYS:
         return None
@@ -413,8 +413,6 @@ def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict
         return json.loads(cleaned)
     except Exception:
         return {"raw_response": raw, "parse_error": True}
-
-
 def check_providers_health() -> dict[str, bool]:
     return {
         "gemini": bool(GEM_KEYS),
@@ -449,7 +447,7 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
             return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "gemini":
-            r = SESSION.get(f"{URLS['gemini']}gemini-flash-latest?key={k}", timeout=8)
+            r = SESSION.get(f"{URLS['gemini']}gemini-2.5-flash?key={k}", timeout=8)
             if r.status_code == 200:
                 return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط (حصة متاحة)"
             if r.status_code == 429:

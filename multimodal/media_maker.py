@@ -41,17 +41,38 @@ def _make_transparent_bg(img: Image.Image, tolerance: int = 240) -> Image.Image:
     return Image.fromarray(data)
 
 
+def _is_valid_logo_image(img: Image.Image, title: str, url: str, entity_name: str) -> bool:
+    w, h = img.size
+    if w < 100 or h < 60 or w > 2500 or h > 2500:
+        return False
+    ratio = w / max(h, 1)
+    if ratio < 0.45 or ratio > 4.5:
+        return False
+
+    meta_text = f"{title} {url}".lower()
+    if not any(k in meta_text for k in ("logo", "شعار", "brand", "emblem", "tvtc", "academy", "org", "gov", "edu")):
+        return False
+
+    rgba = img.convert("RGBA")
+    arr = np.array(rgba)
+    corners = [arr[0, 0], arr[0, -1], arr[-1, 0], arr[-1, -1]]
+    clean_corners = sum(
+        1 for c in corners if c[3] < 30 or (int(c[0]) > 235 and int(c[1]) > 235 and int(c[2]) > 235)
+    )
+    return clean_corners >= 3
+
+
 def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -> str | None:
     """
     تبحث ديناميكياً في الإنترنت عن الشعار الرسمي لأي جهة تُذكر في الطلب
-    وتحفظه بصيغة PNG بخلفية شفافة.
+    وتحفظه بصيغة PNG بخلفية شفافة مع التحقق الصارم من هويته.
     """
     if not entity_name or not entity_name.strip():
         return None
 
     os.makedirs(save_dir, exist_ok=True)
     safe_name = "".join(c if c.isalnum() else "_" for c in entity_name.strip())
-    output_path = os.path.join(save_dir, f"{safe_name}.png")
+    output_path = os.path.join(save_dir, f"{safe_name}_v2.png")
 
     if os.path.exists(output_path):
         return output_path
@@ -60,25 +81,25 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
     headers = {"User-Agent": ua.random}
 
     queries = [
-        f"{entity_name} official logo transparent png",
-        f"شعار {entity_name} الرسمي شفاف png",
-        f"{entity_name} logo png",
+        f'"{entity_name}" official logo png',
+        f'شعار "{entity_name}" الرسمي png',
     ]
 
     for query in queries:
         try:
             with DDGS() as ddgs:
-                results = list(ddgs.images(query=query, max_results=6))
+                results = list(ddgs.images(query=query, max_results=8))
 
             for item in results:
-                img_url = item.get("image")
-                if not img_url:
+                img_url = item.get("image") or ""
+                img_title = item.get("title") or ""
+                if not img_url or img_url.lower().endswith(".svg"):
                     continue
                 try:
                     resp = SESSION.get(img_url, headers=headers, timeout=8)
                     if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
                         img = Image.open(BytesIO(resp.content))
-                        if img.width >= 120 and img.height >= 60:
+                        if _is_valid_logo_image(img, img_title, img_url, entity_name):
                             if img.mode != "RGBA":
                                 img = _make_transparent_bg(img)
                             img.save(output_path, format="PNG")
@@ -105,7 +126,6 @@ def fetch_topic_illustration(topic: str, save_dir: str = "/tmp/albaraa_visuals")
 
     if os.path.exists(output_path):
         return output_path
-
     ua = UserAgent()
     headers = {"User-Agent": ua.random}
     query = f"{topic} technology architecture diagram infographic"

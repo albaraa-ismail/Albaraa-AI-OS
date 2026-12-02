@@ -1,3 +1,4 @@
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 
@@ -6,7 +7,7 @@ import pendulum
 from bs4 import BeautifulSoup
 from hijridate import Gregorian
 
-from core.core_ai import ai_ask
+from core.core_ai import ai_ask, ai_ask_json, sb
 
 try:
     from ddgs import DDGS
@@ -43,6 +44,24 @@ except ImportError:
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
+ACADEMIC_TRIGGERS = (
+    "بحث", "علمي", "دراسة", "ورقة", "أكاديمي", "اكاديمي", "مراجع", "تخرج",
+    "منهجية", "دراسات سابقة", "أدبيات", "paper", "arxiv", "research", "thesis", "literature",
+)
+
+EXCEL_TRIGGERS = (
+    "اكسل", "إكسل", "excel", "جدول", "بيانات", "ميزانية", "مبيعات", "مخزون", "حسابات", "مؤشرات", "kpi",
+)
+
+PPTX_TRIGGERS = (
+    "بوربوينت", "عرض تقديمي", "شرائح", "pptx", "powerpoint", "عرض", "تقديم",
+)
+
+TECH_APP_TRIGGERS = (
+    "كود", "برمجة", "بايثون", "python", "api", "github", "render", "docker", "sql",
+    "موقع", "تطبيق", "برنامج", "نظام", "أتمتة", "معمارية", "هندسة", "خوارزمية", "وكيل", "وكلاء",
+)
+
 
 def _today_stamp() -> str:
     now = pendulum.now("Asia/Riyadh")
@@ -50,7 +69,7 @@ def _today_stamp() -> str:
     return f"{h.day}/{h.month}/{h.year}هـ ({now.format('YYYY-MM-DD')}م)"
 
 
-def _scrape_url(url: str, max_chars: int = 2000) -> str:
+def _scrape_url(url: str, max_chars: int = 6000) -> str:
     if not url or not url.startswith("http"):
         return ""
     try:
@@ -61,7 +80,7 @@ def _scrape_url(url: str, max_chars: int = 2000) -> str:
                 if extracted and len(extracted.strip()) > 120:
                     return extracted.strip()[:max_chars]
 
-        with httpx.Client(timeout=5.5, follow_redirects=True, headers=HEADERS) as client:
+        with httpx.Client(timeout=6.5, follow_redirects=True, headers=HEADERS) as client:
             res = client.get(url)
             if res.status_code != 200 or "text/html" not in res.headers.get("content-type", ""):
                 return ""
@@ -75,18 +94,18 @@ def _scrape_url(url: str, max_chars: int = 2000) -> str:
 
 
 class ResearchAgent:
-    """محرك المعرفة الشامل: يدمج الويب، الموسوعات، الأسواق المالية، والأبحاث المحكّمة بالتوازي."""
+    """الرفيق التقني ومحرك المعرفة الشامل: يدعم البحوث الكبرى (40+ ورقة)، الإكسل، البوربوينت، المواقع، والبرامج."""
 
     def __init__(self) -> None:
-        self.wiki_ar = wikipediaapi.Wikipedia(user_agent="AcademicResearchBot/2.0", language="ar") if wikipediaapi else None
-        self.wiki_en = wikipediaapi.Wikipedia(user_agent="AcademicResearchBot/2.0", language="en") if wikipediaapi else None
+        self.wiki_ar = wikipediaapi.Wikipedia(user_agent="AlbaraaTechCopilot/4.0", language="ar") if wikipediaapi else None
+        self.wiki_en = wikipediaapi.Wikipedia(user_agent="AlbaraaTechCopilot/4.0", language="en") if wikipediaapi else None
 
-    def search_web(self, query: str, max_results: int = 5) -> list[dict[str, str]]:
+    def search_web(self, query: str, max_results: int = 6, region: str = "sa-ar") -> list[dict[str, str]]:
         if DDGS is None:
             return []
         try:
             with DDGS() as ddgs:
-                raw = list(ddgs.text(query, region="sa-ar", max_results=max_results))
+                raw = list(ddgs.text(query, region=region, max_results=max_results))
                 if not raw:
                     raw = list(ddgs.text(query, max_results=max_results))
                 return [
@@ -113,10 +132,11 @@ class ResearchAgent:
             if not page.exists() and self.wiki_en:
                 page = self.wiki_en.page(clean_q)
             if page.exists() and page.summary:
-                return f"📖 [موسوعة ويكيبيديا - {page.title}]:\n{page.summary[:1200]}"
+                return f"📖 [موسوعة ويكيبيديا - {page.title}]:\n{page.summary[:2000]}"
         except Exception:
             pass
         return ""
+
     def _fetch_market_snapshot(self, query: str) -> str:
         if yf is None:
             return ""
@@ -149,86 +169,187 @@ class ResearchAgent:
             except Exception:
                 continue
         return "📈 [بيانات الأسواق الحية]:\n" + "\n".join(lines) if lines else ""
-
-    def _fetch_academic_papers(self, query: str) -> str:
-        is_sci = any(
-            k in query.lower()
-            for k in ("بحث", "علمي", "دراسة", "ورقة", "أكاديمي", "مراجع", "خوارزمية", "paper", "arxiv", "research")
-        )
-        if not is_sci:
-            return ""
-
-        papers = []
-        en_q = ai_ask(query, "Translate to 3 English academic keywords only:", mode="fast").strip()
-        en_q = re.sub(r"[^a-zA-Z0-9\s]", "", en_q).strip() or "Artificial Intelligence"
+    def _fetch_academic_papers(self, query: str, limit_per_source: int = 6) -> list[dict[str, str]]:
+        papers: list[dict[str, str]] = []
+        en_q = ai_ask(
+            query,
+            "Extract 4 to 6 precise English academic search keywords only (no punctuation):",
+            mode="fast",
+        ).strip()
+        en_q = re.sub(r"[^a-zA-Z0-9\s]", "", en_q).strip() or "Artificial Intelligence Multi-Agent Systems"
 
         if arxiv is not None:
             try:
                 client = arxiv.Client()
-                search = arxiv.Search(query=en_q, max_results=2, sort_by=arxiv.SortCriterion.Relevance)
+                search = arxiv.Search(query=en_q, max_results=limit_per_source, sort_by=arxiv.SortCriterion.Relevance)
                 for r in client.results(search):
-                    yr = r.published.year if r.published else 2025
-                    papers.append(f"• [ArXiv] {r.title} ({yr}): {r.summary[:300]}...")
+                    yr = str(r.published.year) if r.published else "2026"
+                    authors = ", ".join(a.name for a in (r.authors or [])[:3]) or "Unknown Author"
+                    papers.append({
+                        "source": "ArXiv",
+                        "title": r.title.strip(),
+                        "authors": authors,
+                        "year": yr,
+                        "url": r.entry_id or "",
+                        "abstract": (r.summary or "").replace("\n", " ").strip()[:2500],
+                    })
             except Exception:
                 pass
 
         if SemanticScholar is not None:
             try:
-                sch = SemanticScholar(timeout=7)
-                results = sch.search_paper(en_q, limit=2)
+                sch = SemanticScholar(timeout=10)
+                results = sch.search_paper(en_q, limit=limit_per_source)
                 for item in results:
                     if item.title and item.year:
-                        abstract = (item.abstract or "")[:280]
-                        papers.append(f"• [SemanticScholar] {item.title} ({item.year}): {abstract}...")
+                        authors = ", ".join(a.name for a in (item.authors or [])[:3] if getattr(a, "name", None)) or "Unknown Author"
+                        papers.append({
+                            "source": "SemanticScholar",
+                            "title": item.title.strip(),
+                            "authors": authors,
+                            "year": str(item.year),
+                            "url": item.url or "",
+                            "abstract": (item.abstract or "").replace("\n", " ").strip()[:2500],
+                        })
             except Exception:
                 pass
 
-        return "🔬 [أحدث الدراسات والأوراق المحكّمة]:\n" + "\n".join(papers) if papers else ""
+        return papers
 
-    def _enrich_sources(self, sources: list[dict[str, str]]) -> list[dict[str, str]]:
-        top_urls = [s["href"] for s in sources[:3]]
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            extracted = list(pool.map(_scrape_url, top_urls))
+    def _enrich_sources(self, sources: list[dict[str, str]], top_n: int = 4) -> list[dict[str, str]]:
+        top_urls = [s["href"] for s in sources[:top_n]]
+        with ThreadPoolExecutor(max_workers=top_n) as pool:
+            extracted = list(pool.map(lambda u: _scrape_url(u, max_chars=6000), top_urls))
         for idx, content in enumerate(extracted):
             if len(content) > 150:
                 sources[idx]["full_text"] = content
         return sources
 
-    def deep_research(self, query: str, max_results: int = 5) -> str:
+    def build_long_thesis(self, topic: str, chapters_count: int = 6, project_id: str = "") -> str:
+        """بناء بحث أكاديمي ضخم (40+ صفحة) على مراحل مع حفظ تراكمي في Supabase للتوسع المستقبلي."""
+        papers = self._fetch_academic_papers(topic, limit_per_source=6)
+        refs_context = "\n\n".join(
+            f"[{i}] ({p['authors']}, {p['year']}) - {p['title']}\nالرابط: {p['url']}\nالملخص العلمي الكامل: {p['abstract']}"
+            for i, p in enumerate(papers, 1)
+        )
+
+        outline_prompt = (
+            f"صمم خطة بحث أكاديمي جامعي ضخم (مستهدف 40+ صفحة) حول: {topic}\n"
+            f"قسّم البحث إلى {chapters_count} فصول رئيسية، وتحت كل فصل 4 مباحث تفصيلية.\n"
+            'أرجع JSON فقط بهذا الهيكل: {"title": "عنوان البحث", "chapters": [{"name": "الفصل الأول: ...", "sections": ["المبحث 1...", "المبحث 2...", "المبحث 3...", "المبحث 4..."]}]}'
+        )
+        plan = ai_ask_json(outline_prompt, "أنت بروفيسور ومشرف أكاديمي متخصص في هيكلة الرسائل العلمية والأبحاث الكبرى.")
+        chapters = (plan or {}).get("chapters") or [
+            {"name": "الفصل الأول: الإطار العام للدراسة", "sections": ["مقدمة الدراسة", "مشكلة الدراسة وأسئلتها", "أهداف وأهمية الدراسة", "منهجية الدراسة وحدودها"]},
+            {"name": "الفصل الثاني: الإطار النظري والدراسات السابقة", "sections": ["المفاهيم الأساسية", "تحليل الدراسات السابقة", "المقارنة المنهجية", "الفجوة البحثية"]},
+            {"name": "الفصل الثالث: التحليل والنتائج والخاتمة", "sections": ["التحليل التطبيقي", "مناقشة النتائج", "التوصيات المستقبلية", "الخاتمة"]},
+        ]
+
+        pid = project_id or f"thesis_{int(pendulum.now().timestamp())}"
+        full_sections: list[str] = [f"# {(plan or {}).get('title', topic)}\n\n"]
+
+        for ch_idx, ch in enumerate(chapters, 1):
+            ch_name = ch.get("name", f"الفصل {ch_idx}")
+            full_sections.append(f"\n## {ch_name}\n")
+            for sec_name in ch.get("sections", []):
+                sec_prompt = (
+                    f"موضوع البحث الكلي: {topic}\n"
+                    f"الفصل الحالي: {ch_name}\n"
+                    f"المبحث المطلوب كتابته الآن بالتفصيل الأكاديمي المعمق (800 إلى 1000 كلمة): {sec_name}\n\n"
+                    f"المراجع العلمية المتاحة (استخدمها حصراً في التوثيق بصيغة (المؤلف، السنة)):\n{refs_context}"
+                )
+                sec_text = ai_ask(
+                    sec_prompt,
+                    "أنت باحث أكاديمي تكتب فصلاً من أطروحة علمية كبرى. اكتب بتحليل عميق، فقرات مترابطة، وتوثيق صارم من المراجع المرفقة دون اختصار.",
+                    temperature=0.3,
+                    mode="arabic",
+                ) or ""
+                block = f"### {sec_name}\n\n{sec_text}\n"
+                full_sections.append(block)
+                sb("POST", "self_learning_logs", {
+                    "user_role": f"thesis_chunk:{pid}",
+                    "lesson_learned": block,
+                    "is_active": True,
+                })
+
+        if papers:
+            apa_list = "\n".join(
+                f"{i}. {p['authors']} ({p['year']}). *{p['title']}*. {p['source']}. {p['url']}"
+                for i, p in enumerate(papers, 1)
+            )
+            full_sections.append(f"\n## قائمة المراجع العلمية (APA)\n\n{apa_list}")
+
+        return "\n".join(full_sections)
+
+    def _research_for_excel(self, query: str, evidence: str) -> str:
+        """محرك هندسة البيانات والجداول الحقيقية لبرامج Excel ولوحات المؤشرات."""
+        prompt = (
+            f"الطلب: {query}\n\nالبيانات الحية المستخرجة:\n{evidence}\n\n"
+            "بصفتك مهندس بيانات ومحلل مالي خبير في Excel، استخرج وصمم هيكل بيانات متكامل يشمل:\n"
+            "1. الجداول الرئيسية بأرقام حقيقية وموثقة (أو تقديرات معيارية دقيقة مبنية على السوق السعودي والعالمي).\n"
+            "2. المعادلات الحسابية المقترحة (SUM, AVERAGE, IF, XLOOKUP, نسب النمو).\n"
+            "3. مؤشرات الأداء الرئيسية (KPIs) والرسوم البيانية المناسبة لكل جدول."
+        )
+        return ai_ask(prompt, "أنت خبير هندسة بيانات وبناء أنظمة Excel متقدمة.", temperature=0.2, mode="arabic")
+
+    def _research_for_pptx(self, query: str, evidence: str) -> str:
+        """محرك هندسة العروض التقديمية الاحترافية (10-14 شريحة غنية بالحقائق)."""
+        prompt = (
+            f"موضوع العرض التقديمي: {query}\n\nالمصادر والحقائق المجمعة:\n{evidence}\n\n"
+            "صمم محتوى عرض تقديمي تنفيذي متكامل مكون من 12 شريحة، بحيث تحتوي كل شريحة على:\n"
+            "- عنوان جذاب ومختصر.\n"
+            "- 4 نقاط مركزة مدعومة بالأرقام والإحصاءات الحقيقية من المصادر.\n"
+            "- مقترح بصري (رسم بياني، جدول مقارنة، أو أيقونة توضيحية)."
+        )
+        return ai_ask(prompt, "أنت مستشار استراتيجي ومصمم عروض تقديمية تنفيذية.", temperature=0.25, mode="arabic")
+
+    def _research_for_tech_app(self, query: str, evidence: str) -> str:
+        """محرك الرفيق التقني لبناء البرامج، المواقع، الأنظمة، وحل المشاكل البرمجية."""
+        prompt = (
+            f"المهمة التقنية / البرمجية: {query}\n\nأحدث التوثيقات والمصادر الهندسية:\n{evidence}\n\n"
+            "بصفتك كبير مهندسي برمجيات ومعماري أنظمة (Tech Lead)، قدّم حلاً هندسياً متكاملاً يشمل:\n"
+            "1. المعمارية التقنية المقترحة وأفضل المكتبات الحديثة لعام 2026.\n"
+            "2. خطوات التنفيذ والربط العملي.\n"
+            "3. الأكواد البرمجية الكاملة والجاهزة للتشغيل الفوري دون اختصار أو حذف."
+        )
+        return ai_ask(prompt, "أنت رفيق تقني ومهندس برمجيات متكامل (Full-Stack & AI Architect).", temperature=0.2, mode="coding")
+
+    def deep_research(self, query: str, max_results: int = 6) -> str:
+        low = query.lower()
+        is_long_thesis = any(k in low for k in ("40 ورقة", "أربعين ورقة", "اربعين ورقة", "بحث شامل", "بحث متكامل", "أطروحة", "رسالة", "فصول"))
+        if is_long_thesis:
+            return self.build_long_thesis(query, chapters_count=6)
+
+        is_excel = any(k in low for k in EXCEL_TRIGGERS)
+        is_pptx = any(k in low for k in PPTX_TRIGGERS)
+        is_tech = any(k in low for k in TECH_APP_TRIGGERS)
+        is_academic = any(k in low for k in ACADEMIC_TRIGGERS)
+
+        en_query = ai_ask(
+            query,
+            "Translate this request into a precise English search query for data, docs, or papers (max 8 words):",
+            mode="fast",
+        ).strip() or query
+
         with ThreadPoolExecutor(max_workers=4) as executor:
-            f_web = executor.submit(self.search_web, query, max_results)
+            f_web_ar = executor.submit(self.search_web, query, max_results, "sa-ar")
+            f_web_en = executor.submit(self.search_web, en_query, max_results, "wt-wt")
             f_wiki = executor.submit(self._fetch_wikipedia, query)
             f_mkt = executor.submit(self._fetch_market_snapshot, query)
-            f_sci = executor.submit(self._fetch_academic_papers, query)
+            f_sci = executor.submit(self._fetch_academic_papers, query, 5) if is_academic else None
 
-            sources = f_web.result()
+            sources = f_web_ar.result() + f_web_en.result()
             wiki_ctx = f_wiki.result()
             mkt_ctx = f_mkt.result()
-            sci_ctx = f_sci.result()
+            papers = f_sci.result() if f_sci else []
+
+        sci_ctx = ""
+        if papers:
+            sci_ctx = "🔬 [الدراسات والأوراق العلمية المحكّمة]:\n" + "\n\n".join(
+                f"• ({p['authors']}, {p['year']}) — {p['title']}\nالرابط: {p['url']}\nالملخص: {p['abstract'][:1500]}"
+                for p in papers
+            )
 
         extra_blocks = [b for b in (mkt_ctx, wiki_ctx, sci_ctx) if b]
 
         if not sources and not extra_blocks:
-            return ai_ask(query, f"التاريخ اليوم: {_today_stamp()}. أجب بدقة وموضوعية باللغة العربية:", mode="arabic")
-
-        enriched = self._enrich_sources(sources) if sources else []
-        web_evidence = "\n\n".join(
-            f"[{i}] {s['title']}\nالرابط: {s['href']}\nالمقتطف: {s['body']}\n"
-            + (f"المحتوى المستخرج: {s['full_text']}" if s.get("full_text") else "")
-            for i, s in enumerate(enriched, 1)
-        )
-
-        full_evidence = "\n\n".join(extra_blocks + ([web_evidence] if web_evidence else []))
-        sys_prompt = (
-            f"أنت باحث استقصائي ومدقق حقائق. التاريخ الفعلي اليوم: {_today_stamp()}.\n"
-            "استخلص الحقائق والأرقام المؤكدة من المصادر الحية المرفقة فقط، ووثّق كل معلومة برقم المرجع [1] أو [2] بأسلوب عربي احترافي موجز."
-        )
-        synthesis = ai_ask(
-            f"موضوع البحث: {query}\n\nالمصادر الحية المجمعة:\n{full_evidence}",
-            sys_prompt,
-            temperature=0.2,
-            mode="arabic",
-        )
-        citations = "\n".join(f"• [{i}] {s['title']} — {s['href']}" for i, s in enumerate(enriched, 1))
-        footer = f"\n\n🔗 *المصادر الموثقة:*\n{citations}" if citations else ""
-        return f"📚 *نتائج البحث الحي وتدقيق المراجع ({_today_stamp()}):*\n\n{synthesis}{footer}"

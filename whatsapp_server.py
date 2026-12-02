@@ -453,3 +453,149 @@ def _build_live_site(cid: str, task: str) -> None:
         "أرجع كود HTML الكامل فقط بدءا من <!DOCTYPE html> وحتى </html> بدون أي مقدمات أو علامات markdown."
     )
     raw_html = ai_ask(task, prompt, mode="coding", use_cache=False) or ""
+    clean_html = raw_html.replace("```html", "").replace("```", "").strip()
+    if "<html" not in clean_html.lower():
+        clean_html = (
+            f"<!DOCTYPE html><html dir='rtl' lang='ar'><head><meta charset='utf-8'>"
+            f"<title>{task[:40]}</title><script src='{TW_CDN}'></script></head>"
+            f"<body class='bg-slate-950 text-white p-8 font-sans'>{clean_html}</body></html>"
+        )
+    clean_html = apply_saudi_governance(task, clean_html)
+    saved = sb("POST", "self_learning_logs", {"user_role": "live_site", "lesson_learned": clean_html, "is_active": True})
+    rec = next(iter(saved), {}) if isinstance(saved, list) else (saved or {})
+    sid = rec.get("id", 1) if isinstance(rec, dict) else 1
+    site_link = f"{RENDER_URL}/site/{sid}" if RENDER_URL else f"/site/{sid}"
+    send_msg(cid, f"🌐 *تم تصميم وإطلاق الموقع بنجاح!*\n\n🔗 *رابط الموقع المباشر (مع أداة التعديل الفوري أسفل الصفحة):*\n{site_link}\n\n💡 يمكنك أيضا كتابة `تعديل: [وصف التعديل]` هنا في المحادثة لإعادة بنائه.")
+
+
+def _push_to_github(cid: str, task: str) -> None:
+    import requests
+    if not GITHUB_TOKEN:
+        send_msg(cid, "⚠️ للرفع التلقائي على GitHub، أضف متغير `GITHUB_TOKEN` في إعدادات Render أولا، أو اطلب الكود وسأجهزه لك مباشرة.")
+        return
+    send_msg(cid, "📦 جاري تجهيز الملفات البرمجية ورفعها إلى حسابك في GitHub...")
+    repo_name = f"project-{int(time.time())}"
+    headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    r_repo = requests.post(f"{GITHUB_API}/user/repos", headers=headers, json={"name": repo_name, "private": False, "auto_init": True}, timeout=15)
+    if r_repo.status_code not in (200, 201):
+        send_msg(cid, f"⚠️ تعذر إنشاء المستودع في GitHub ({r_repo.status_code}).")
+        return
+
+    repo_info = r_repo.json()
+    full_name, html_url = repo_info.get("full_name", ""), repo_info.get("html_url", "")
+    code_content = ai_ask(task, "اكتب الكود البرمجي الكامل والاحترافي لهذا المشروع بدون مقدمات أو شرح:", mode="coding", use_cache=False) or ""
+    b64_code = base64.b64encode(code_content.encode("utf-8")).decode("utf-8")
+    requests.put(f"{GITHUB_API}/repos/{full_name}/contents/index.html", headers=headers, json={"message": "Initial commit", "content": b64_code}, timeout=15)
+    send_msg(cid, f"✅ *تم إنشاء المستودع ورفع المشروع على GitHub بنجاح:*\n{html_url}")
+
+
+BOT_PREFIXES = (
+    "🔍", "⚙️", "🛡️", "📑", "🌐", "🚀", "💻", "⚠", "✅", "🤖", "📊", "📄", "📽️", "🎨",
+    "👥", "💡", "🧠", "🎙", "📚", "🔄", "📌", "📦", "🛍️", "🏗️", "⚖️", "🧾", "🔬", "❌", "↩️", "👁️",
+)
+VALID_WEBHOOKS = {"incomingMessageReceived", "outgoingMessageReceived"}
+MEDIA_TYPES = {"audioMessage", "imageMessage", "documentMessage"}
+EXPORT_KEYWORDS = ("وورد", "اكسل", "إكسل", "بوربوينت", "باور بي", "pdf", "تقرير", "لوحة", "لخص")
+PROJECT_REQ_TRIGGERS = ("متطلبات", "مشروع", "نفذ", "جهز", "اعتمد", "ابني", "صمم", "تخرج", "كاملة", "كامله")
+
+
+def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin: bool = False) -> None:
+    from multimodal.media_reader import read_media_from_url, transcribe_voice_note
+    file_data = mdata.get("fileMessageData", {})
+    dl_url = file_data.get("downloadUrl", "")
+    if not dl_url:
+        return
+    mime = file_data.get("mimeType", "")
+    caption = file_data.get("caption", "").strip()
+
+    if caption and not inspect_prompt_injection(caption, cid).get("is_safe", True):
+        send_msg(cid, "🛡️ تم حظر الطلب لمخالفته ضوابط الحماية والحوكمة.")
+        return
+
+    if mime.startswith("audio/"):
+        if transcript := transcribe_voice_note(dl_url):
+            send_msg(cid, f"🎙 *تم تفريغ الرسالة الصوتية:*\n«{transcript}»")
+            _dispatch_smart(cid, transcript, sname, is_admin, from_voice=True)
+        else:
+            send_msg(cid, "⚠️ تعذر فهم الرسالة الصوتية، يرجى إعادة الإرسال.")
+        return
+
+    send_msg(cid, "👁️ جاري قراءة وتحليل المرفق بدقة واستخراج كافة المتطلبات...")
+    analysis = read_media_from_url(dl_url, mime, caption)
+    low_cap = caption.lower()
+
+    if caption and (any(k in low_cap for k in PROJECT_REQ_TRIGGERS) or any(k in low_cap for k in EXPORT_KEYWORDS)):
+        full_brief = (
+            f"توجيه المالك: {caption}\n\n"
+            f"المتطلبات والبيانات المستخرجة من المرفق:\n{analysis}"
+        )
+        _dispatch_smart(cid, full_brief, sname, is_admin)
+    else:
+        send_msg(cid, f"👁️ *تحليل المرفق:*\n\n{analysis}")
+
+
+def _process_text_async(cid: str, txt: str, sname: str, is_admin: bool) -> None:
+    if not inspect_prompt_injection(txt, cid).get("is_safe", True):
+        send_msg(cid, "🛡️ تم حظر الطلب لمخالفته ضوابط الحماية والحوكمة.")
+        return
+    _dispatch_smart(cid, txt, sname, is_admin=is_admin)
+
+
+@app.route("/", methods=["GET"])
+def health_check():
+    _ensure_scheduler()
+    return jsonify({"status": "running", "service": "WhatsApp AI Agent"}), 200
+
+
+@app.route("/whatsapp-webhook", methods=["POST"])
+@app.route("/webhook", methods=["POST"])
+def green_api_webhook():
+    _ensure_scheduler()
+    body = request.get_json(silent=True) or {}
+    wh_type = body.get("typeWebhook", "")
+
+    if wh_type not in VALID_WEBHOOKS:
+        return jsonify({"status": "ignored_event"}), 200
+
+    mid = body.get("idMessage", "")
+    if _mark_seen(mid):
+        return jsonify({"status": "duplicate"}), 200
+
+    sender_data = body.get("senderData") or {}
+    cid = sender_data.get("chatId", "")
+    sender = sender_data.get("sender", "")
+    sname = sender_data.get("senderName", "User")
+
+    if not sender and "@g.us" not in cid:
+        sender = cid
+
+    if not _is_authorized(cid, sender):
+        return jsonify({"status": "unauthorized"}), 200
+
+    mdata = body.get("messageData") or {}
+    mtype = mdata.get("typeMessage", "")
+    is_admin = _is_owner(cid, sender) or ("@lid" in str(sender) and _is_in_allowed_group(cid))
+
+    if mtype in MEDIA_TYPES:
+        EXECUTOR.submit(safe_run, _handle_media_message, cid, mdata, sname, is_admin)
+        return jsonify({"status": "media_queued"}), 200
+
+    txt = (
+        (mdata.get("textMessageData") or {}).get("textMessage")
+        or (mdata.get("extendedTextMessageData") or {}).get("text")
+        or (mdata.get("quotedMessage") or {}).get("textMessage")
+        or ""
+    ).strip()
+
+    if not txt:
+        return jsonify({"status": "empty_text"}), 200
+
+    if txt.startswith(BOT_PREFIXES):
+        return jsonify({"status": "bot_self_message"}), 200
+
+    EXECUTOR.submit(safe_run, _process_text_async, cid, txt, sname, is_admin)
+    return jsonify({"status": "queued"}), 200
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))

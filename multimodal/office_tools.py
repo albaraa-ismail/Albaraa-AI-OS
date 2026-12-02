@@ -915,10 +915,6 @@ def make_pptx(cid: str, msg: str) -> None:
         path,
         f"{fname}.pptx",
         MIME["pptx"],
-        cid,
-        path,
-        f"{fname}.pptx",
-        MIME["pptx"],
         f"📽️ تم تصميم العرض التقديمي المتحرك المدعوم بالشعارات والصور: *{title}*",
     )
     BUS.publish("office.pptx_exported", {"cid": cid, "title": title})

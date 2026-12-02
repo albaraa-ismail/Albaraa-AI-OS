@@ -55,6 +55,18 @@ def _mark_seen(mid: str) -> bool:
     return False
 
 
+def _enrich_for_tech_or_web(cid: str, task: str) -> str:
+    """يغذي طلبات المواقع والبرامج والقدرات المتقدمة بأحدث المعلومات الهندسية والتقنية قبل البناء."""
+    try:
+        from intelligence.research_agent import ResearchAgent
+        research_data = ResearchAgent().deep_research(task, max_results=5)
+        if research_data and len(research_data) > 100:
+            return f"{task}\n\n[مرجع هندسي وبيانات حية مستخرجة]:\n{research_data[:12000]}"
+    except Exception:
+        pass
+    return task
+
+
 def _get_record(record_id: int) -> Optional[dict[str, Any]]:
     res = sb("GET", "self_learning_logs", q=f"?id=eq.{record_id}")
     rec = next(iter(res), None) if isinstance(res, list) else res
@@ -258,12 +270,12 @@ def kpi_dashboard():
         logs = []
 HELP_MENU = (
     "📌 *الخدمات والقدرات المتكاملة (58 قدرة تنفيذية وحاكمة):*\n\n"
-    "1️⃣ *مستندات Word وبحوث أكاديمية:* اكتب (تقرير وورد عن... أو بحث علمي عن...)\n"
+    "1️⃣ *مستندات Word وبحوث أكاديمية (حتى 40+ ورقة):* اكتب (تقرير وورد عن... أو بحث علمي شامل عن...)\n"
     "2️⃣ *تصدير PDF رسمي:* اكتب (تقرير pdf عن...)\n"
-    "3️⃣ *لوحات قيادة Excel + رسوم بيانية:* اكتب (لوحة إكسل لـ...)\n"
+    "3️⃣ *لوحات قيادة Excel + معادلات ورسوم بيانية:* اكتب (لوحة إكسل لـ...)\n"
     "4️⃣ *عروض تقديمية PowerPoint بالصور:* اكتب (عرض بوربوينت عن...)\n"
     "5️⃣ *لوحات Power BI حية + DAX:* اكتب (لوحة باور بي اي حية لـ... أو دليل باور بي اي لـ...)\n"
-    "6️⃣ *تصميم مواقع حية ورفعها على GitHub:* اكتب (صمم موقع لـ... أو ارفع على قيت هب...)\n"
+    "6️⃣ *تصميم مواقع حية وبرامج ورفعها على GitHub:* اكتب (صمم موقع لـ... أو ارفع على قيت هب...)\n"
     "7️⃣ *التجارة الإلكترونية (سلة/زد) والتسويق:* اكتب (خطة متجر أو وصف منتج أو حملة إعلانية لـ...)\n"
     "8️⃣ *الموارد البشرية والتوظيف:* اكتب (وصف وظيفي أو فرز سير ذاتية أو حقيبة تدريبية لـ...)\n"
     "9️⃣ *الهندسة والعقارات والمالية (ZATCA):* اكتب (جدوى عقارية أو حساب كميات أو عرض سعر ضريبي لـ...)\n"
@@ -387,7 +399,7 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
         safe_run(run_task, cid, clean, user_tag, sname)
         return
 
-    if any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية")):
+    if any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية", "تدريب تعاوني", "40 ورقة", "40 صفحة", "مشروع تخرج")):
         safe_run(_run_with_tip, make_word, cid, clean)
         return
 
@@ -396,11 +408,11 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
         (("لوحة حية", "لوحة تحكم", "قياس الإنتاجية", "قياس الانتاجية", "لوحة باور بي", "باور بي اي حية", "live power bi"), lambda t: safe_run(make_live_powerbi, cid, t)),
         (("تقرير الأداء", "قياس الأداء", "kpi"), lambda t: safe_run(make_kpi, cid)),
         (("دليل باور بي", "هندسة باور بي", "dax"), lambda t: safe_run(_run_with_tip, make_powerbi_kit, cid, t)),
-        (("pdf", "بي دي اف"), lambda t: safe_run(_run_with_tip, make_pdf_report, cid, t)),
+        (("pdf", "بي دي اف"), lambda t: safe_run(_run_with_tip, make_pdf_report, cid, _enrich_for_tech_or_web(cid, t))),
         (("لوحة اكسل", "لوحة إكسل", "ملف اكسل", "ملف إكسل", "excel"), lambda t: safe_run(_run_with_tip, make_excel, cid, t)),
         (("بوربوينت", "عرض تقديمي", "شرائح", "pptx", "powerpoint"), lambda t: safe_run(_run_with_tip, make_pptx, cid, t)),
-        (("صمم موقع", "انشئ موقع", "أنشئ موقع", "موقع الكتروني", "موقع إلكتروني", "صفحة هبوط", "موقع ويب"), lambda t: safe_run(_build_live_site, cid, t)),
-        (("ارفع على قيت", "ارفع على جيت", "github", "قيت هب", "مستودع"), lambda t: safe_run(_push_to_github, cid, t)),
+        (("صمم موقع", "انشئ موقع", "أنشئ موقع", "موقع الكتروني", "موقع إلكتروني", "صفحة هبوط", "موقع ويب"), lambda t: safe_run(_build_live_site, cid, _enrich_for_tech_or_web(cid, t))),
+        (("ارفع على قيت", "ارفع على جيت", "github", "قيت هب", "مستودع", "برمج تطبيق", "اكتب برنامج"), lambda t: safe_run(_push_to_github, cid, _enrich_for_tech_or_web(cid, t))),
         (("اقرأ بصوت", "بصمة صوتية"), lambda t: safe_run(make_voice_note, cid, t)),
         (("سلة", "زد", "متجر", "منتج", "سلة متروكة", "تسعير", "سيرة ذاتية", "توظيف", "مقابلة", "وصف وظيفي", "حقيبة تدريبية", "كميات", "مقاولات", "عقار", "جدوى عقارية", "مناقصة", "عقد", "اتفاقية", "لائحة", "محضر اجتماع", "خطاب رسمي", "فاتورة", "عرض سعر", "ضريبة", "حملة إعلانية", "سيناريو"), lambda t: safe_run(_run_with_tip, run_pro_capability, cid, t)),
     ]
@@ -441,5 +453,3 @@ def _build_live_site(cid: str, task: str) -> None:
         "أرجع كود HTML الكامل فقط بدءا من <!DOCTYPE html> وحتى </html> بدون أي مقدمات أو علامات markdown."
     )
     raw_html = ai_ask(task, prompt, mode="coding", use_cache=False) or ""
-    clean_html = raw_html.replace("```html", "").replace("```", "").strip()
-    if "<html" not in clean_html.lower():

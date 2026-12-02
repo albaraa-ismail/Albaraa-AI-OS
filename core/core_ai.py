@@ -415,4 +415,136 @@ def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict
         return json.loads(cleaned)
     except Exception:
         return {"raw_response": raw, "parse_error": True}
+def check_providers_health() -> dict[str, bool]:
+    return {
+        "gemini": bool(GEM_KEYS),
+        "groq": bool(GROQ_KEYS),
+        "samba": bool(SAMBA_KEYS),
+        "cohere": bool(COHERE_KEYS),
+        "openrouter": bool(OR_KEYS),
+        "cloudflare": bool(CF_ACCOUNT and CF_TOKEN),
+        "supabase": bool(SB_URL and SB_KEY),
+        "green_api": bool(get_green_instances()),
+    }
+
+
+def _ping_single_key(item: tuple[str, int, str]) -> str:
+    provider, idx, k = item
+    masked = f"{k[:6]}...{k[-4:]}" if len(k) > 10 else "***"
+    try:
+        if provider == "openrouter":
+            r = SESSION.get(_url("openrouter.ai", "/api/v1/auth/key"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
+            if r.status_code == 200:
+                info = r.json().get("data", {})
+                usage = round(float(info.get("usage", 0)), 4)
+                limit = info.get("limit")
+                if limit is not None:
+                    rem = round(float(limit) - usage, 4)
+                    bal_txt = f"المتبقي: ${rem} من ${limit}"
+                else:
+                    bal_txt = f"مستهلك: ${usage} / باقة مجانية"
+                return f"🌐 OpenRouter #{idx} (`{masked}`): ✅ نشط ({bal_txt})"
+            if r.status_code in (401, 402, 429):
+                return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
+            return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
+
+        if provider == "gemini":
+            r = SESSION.get(f"{URLS['gemini']}gemini-2.5-flash?key={k}", timeout=8)
+            if r.status_code == 200:
+                return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط (حصة متاحة)"
+            if r.status_code == 429:
+                return f"✨ Gemini #{idx} (`{masked}`): ❌ انتهت الحصة (429)"
+            return f"✨ Gemini #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
+
+        if provider == "groq":
+            r = SESSION.get(_url("api.", "groq.com", "/openai/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
+            if r.status_code == 200:
+                rem_tok = r.headers.get("x-ratelimit-remaining-tokens")
+                extra = f" | المتبقي: {rem_tok} توكن" if rem_tok else ""
+                return f"⚡ Groq #{idx} (`{masked}`): ✅ نشط{extra}"
+            if r.status_code in (402, 429):
+                return f"⚡ Groq #{idx} (`{masked}`): ❌ انتهى الرصيد/الحد ({r.status_code})"
+            return f"⚡ Groq #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
+
+        if provider == "samba":
+            r = SESSION.get(_url("api.", "sambanova.ai", "/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
+            if r.status_code == 200:
+                return f"🚀 SambaNova #{idx} (`{masked}`): ✅ نشط (رصيد متاح)"
+            if r.status_code in (402, 429):
+                return f"🚀 SambaNova #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
+            return f"🚀 SambaNova #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
+
+        if provider == "cohere":
+            r = SESSION.get(_url("api.", "cohere.com", "/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
+            if r.status_code == 200:
+                return f"🧠 Cohere #{idx} (`{masked}`): ✅ نشط (رصيد متاح)"
+            if r.status_code in (402, 429):
+                return f"🧠 Cohere #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
+            return f"🧠 Cohere #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
+    except Exception:
+        return f"⚠️ {provider} #{idx} (`{masked}`): تعذر الاتصال"
+    return ""
+
+
+def inspect_api_keys_report() -> str:
+    try:
+        tasks = []
+        for idx, k in enumerate(OR_KEYS, 1):
+            tasks.append(("openrouter", idx, k))
+        for idx, k in enumerate(GEM_KEYS, 1):
+            tasks.append(("gemini", idx, k))
+        for idx, k in enumerate(GROQ_KEYS, 1):
+            tasks.append(("groq", idx, k))
+        for idx, k in enumerate(SAMBA_KEYS, 1):
+            tasks.append(("samba", idx, k))
+        for idx, k in enumerate(COHERE_KEYS, 1):
+            tasks.append(("cohere", idx, k))
+
+        lines = [f"🔑 *تقرير فحص النظام ({len(tasks)} مفتاح AI + الخدمات):*\n"]
+
+        if tasks:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(_ping_single_key, tasks))
+            lines.extend([r for r in results if r])
+        else:
+            lines.append("⚪ لا توجد مفاتيح ذكاء اصطناعي مسجلة.")
+
+        lines.append("\n🛠️ *الخدمات الأساسية:*")
+        if CF_ACCOUNT and CF_TOKEN:
+            try:
+                cf_r = SESSION.get(
+                    _url("api.", "cloudflare.com", f"/client/v4/accounts/{CF_ACCOUNT}/tokens/verify"),
+                    headers={"Authorization": f"Bearer {CF_TOKEN}"},
+                    timeout=8,
+                )
+                cf_st = "✅ نشط" if cf_r.status_code == 200 else f"❌ خطأ ({cf_r.status_code})"
+            except Exception:
+                cf_st = "⚠️ تعذر الاتصال"
+        else:
+            cf_st = "⚪ غير مفعّل"
+        lines.append(f"  • *Cloudflare AI*: {cf_st}")
+
+        sb_st = "✅ مفعّل" if (SB_URL and SB_KEY) else "❌ ناقص"
+        lines.append(f"  • *Supabase DB*: {sb_st}")
+
+        green_list = get_green_instances()
+        if green_list:
+            base = GREEN_BASE.rstrip("/")
+            for idx, (gid, gtok) in enumerate(green_list, 1):
+                try:
+                    st_url = _build_green_url(base, gid, gtok, "getStateInstance")
+                    gr = SESSION.get(st_url, timeout=8)
+                    state = gr.json().get("stateInstance", "unknown") if gr.status_code == 200 else f"Err {gr.status_code}"
+                    tag = f"GreenAPI:{gid[-4:]}"
+                    depleted = " (انتهت الباقة الشهرية)" if tag in _ALERTED_KEYS else ""
+                    icon = "✅" if (state == "authorized" and not depleted) else "❌"
+                    lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): {icon} {state}{depleted}")
+                except Exception:
+                    lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): ⚠️ تعذر الفحص")
+        else:
+            lines.append("  • *Green API*: ❌ ناقص")
+
+        return "\n".join(lines)
+    except Exception as exc:
+        return f"⚠️ حدث خطأ أثناء الفحص: {exc}"
 

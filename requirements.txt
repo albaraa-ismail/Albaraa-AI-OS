@@ -28,7 +28,6 @@ lxml>=5.2.0
 pyarabic>=0.6.15
 arabic-reshaper>=3.0.0
 python-bidi>=0.4.2
-kaleido>=0.2.1
 edge-tts>=6.1.10
 pillow>=10.3.0
 pypdf>=4.2.0

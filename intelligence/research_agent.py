@@ -353,3 +353,36 @@ class ResearchAgent:
         extra_blocks = [b for b in (mkt_ctx, wiki_ctx, sci_ctx) if b]
 
         if not sources and not extra_blocks:
+            return ai_ask(query, f"التاريخ اليوم: {_today_stamp()}. أجب بعمق واحترافية باللغة العربية:", mode="arabic")
+
+        enriched = self._enrich_sources(sources, top_n=4) if sources else []
+        web_evidence = "\n\n".join(
+            f"[{i}] {s['title']}\nالرابط: {s['href']}\nالمقتطف: {s['body']}\n"
+            + (f"المحتوى الكامل المستخرج: {s['full_text']}" if s.get("full_text") else "")
+            for i, s in enumerate(enriched, 1)
+        )
+        full_evidence = "\n\n".join(extra_blocks + ([web_evidence] if web_evidence else []))
+
+        if is_excel:
+            synthesis = self._research_for_excel(query, full_evidence)
+        elif is_pptx:
+            synthesis = self._research_for_pptx(query, full_evidence)
+        elif is_tech and not is_academic:
+            synthesis = self._research_for_tech_app(query, full_evidence)
+        else:
+            sys_prompt = (
+                f"أنت باحث أكاديمي ومدقق مراجع علمية. التاريخ الفعلي اليوم: {_today_stamp()}.\n"
+                "اكتب تحليلاً أكاديمياً رصيناً ومفصلاً يعتمد حصرياً على المصادر والأوراق العلمية المرفقة، مع توثيق كل فكرة بصيغة (المؤلف، السنة) أو رقم المرجع [1]."
+            )
+            synthesis = ai_ask(
+                f"الطلب: {query}\n\nالمصادر والأوراق العلمية المجمعة:\n{full_evidence}",
+                sys_prompt,
+                temperature=0.25,
+                mode="arabic",
+            )
+
+        citations = "\n".join(f"• [{i}] {s['title']} — {s['href']}" for i, s in enumerate(enriched, 1))
+        if papers:
+            citations += "\n" + "\n".join(f"• ({p['authors']}, {p['year']}) {p['title']} — {p['url']}" for p in papers)
+        footer = f"\n\n🔗 *المصادر والمراجع الموثقة:*\n{citations}" if citations else ""
+        return f"📚 *نتائج الاستقصاء والهندسة الذكية ({_today_stamp()}):*\n\n{synthesis}{footer}"

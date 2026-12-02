@@ -90,37 +90,44 @@ def _extract_and_fetch_logos(msg: str, max_logos: int = 3) -> list[str]:
     return logos
 
 
-def _fetch_real_academic_refs(topic: str, limit: int = 6) -> str:
-    refs = []
-    en_topic = ai_ask(topic, "Translate to 3-4 English academic search keywords only:", mode="fast").strip()
-    en_topic = re.sub(r"[^a-zA-Z0-9\s]", "", en_topic).strip() or "Artificial Intelligence Systems"
+def _fetch_real_academic_refs(topic: str, limit: int = 10) -> tuple[str, str]:
+    """يجلب المراجع العلمية الحقيقية بصيغة APA + ملخصاتها الكاملة لبناء الفصول العلمية."""
+    refs_apa: list[str] = []
+    refs_abstracts: list[str] = []
+    en_topic = ai_ask(topic, "Translate to 4-5 English academic search keywords only:", mode="fast").strip()
+    en_topic = re.sub(r"[^a-zA-Z0-9\s]", "", en_topic).strip() or "Artificial Intelligence Multi-Agent Systems"
 
     try:
         import arxiv
 
         client = arxiv.Client()
-        search = arxiv.Search(query=en_topic, max_results=3, sort_by=arxiv.SortCriterion.Relevance)
+        search = arxiv.Search(query=en_topic, max_results=5, sort_by=arxiv.SortCriterion.Relevance)
         for r in client.results(search):
-            authors = ", ".join([a.name for a in r.authors[:3]])
-            year = r.published.year if r.published else 2025
-            refs.append(f"{authors} ({year}). {r.title}. arXiv preprint {r.get_short_id()}.")
+            authors = ", ".join([a.name for a in r.authors[:3]]) or "Research Team"
+            year = r.published.year if r.published else 2026
+            summary = (r.summary or "").replace("\n", " ").strip()[:1200]
+            refs_apa.append(f"{authors} ({year}). {r.title}. arXiv preprint {r.get_short_id()}.")
+            refs_abstracts.append(f"• ({authors}, {year}) — {r.title}: {summary}")
     except Exception:
         pass
-    if len(refs) < limit:
+
+    if len(refs_apa) < limit:
         try:
             from semanticscholar import SemanticScholar
 
             sch = SemanticScholar(timeout=8)
-            results = sch.search_paper(en_topic, limit=limit - len(refs))
+            results = sch.search_paper(en_topic, limit=limit - len(refs_apa))
             for item in results:
                 if item.title and item.year:
-                    auths = ", ".join([a.name for a in (item.authors or [])[:3]]) or "Research Team"
+                    auths = ", ".join([a.name for a in (item.authors or [])[:3] if getattr(a, "name", None)]) or "Research Team"
                     venue = item.venue or "International Journal"
-                    refs.append(f"{auths} ({item.year}). {item.title}. {venue}.")
+                    abstract = (item.abstract or "").replace("\n", " ").strip()[:1200]
+                    refs_apa.append(f"{auths} ({item.year}). {item.title}. {venue}.")
+                    refs_abstracts.append(f"• ({auths}, {item.year}) — {item.title}: {abstract}")
         except Exception:
             pass
 
-    return "\n".join(refs)
+    return "\n".join(refs_apa), "\n\n".join(refs_abstracts)
 
 
 def _fetch_visual(query: str, out_path: str) -> str:
@@ -134,7 +141,6 @@ def _fetch_visual(query: str, out_path: str) -> str:
             return out_path
     except Exception:
         pass
-
     return ""
 
 
@@ -190,6 +196,8 @@ def _drop(*paths: str) -> None:
                 os.remove(p)
             except OSError:
                 pass
+
+
 def make_kpi(cid: str) -> None:
     import openpyxl
 
@@ -217,8 +225,6 @@ def make_kpi(cid: str) -> None:
     _drop(path)
     del wb
     gc.collect()
-
-
 def _build_word_doc(
     cid: str,
     title: str,
@@ -441,122 +447,6 @@ def _build_word_doc(
                     for ci in range(num_cols):
                         val = row_vals[ci] if ci < len(row_vals) else ""
                         cell = tbl_d.cell(ri, ci)
-                        cell._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="{bg}"/>'))
-                        _add(next(iter(cell.paragraphs)), str(val), 13, ri == 0 or ci == 0, fg, 3, 3)
-    fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Document"
-    path = f"/tmp/{fname}_{uuid.uuid4().hex[:6]}.docx"
-    doc.save(path)
-    send_file(cid, path, f"{fname}.docx", MIME["docx"], caption)
-    BUS.publish(event, {"cid": cid, "title": title})
-    _drop(path, cover, mid_img, chart_img)
-    del doc
-    gc.collect()
-
-
-def make_word(cid: str, msg: str) -> None:
-    low_msg = msg.lower()
-    is_deep_thesis = any(
-        k in low_msg
-        for k in ("تدريب تعاوني", "التدريب التعاوني", "40 صفحة", "بحث شامل", "بحث متكامل", "رسالة", "أطروحة", "مشروع تخرج")
-    )
-    is_ac = is_deep_thesis or any(k in low_msg for k in ("بحث", "علمي", "أكاديمي", "اكاديمي", "دراسة", "مراجع"))
-
-    if is_deep_thesis:
-        send_msg(cid, "🎓 جاري استخراج البيانات، جلب الشعارات الرسمية، وبناء الدراسة الأكاديمية الشاملة (A4، خط 14)...")
-        info = ai_ask_json(
-            f"النص: {msg}\n"
-            "استخرج بيانات الغلاف من النص إن وُجدت (العنوان، اسم الباحث/المتدرب، الجهة/التخصص، الترويسة الرسمية، تاريخ التسليم). "
-            "إذا لم يُذكر عنوان فاقترح عنواناً أكاديمياً دقيقاً يناسب الموضوع.\n"
-            'أرجع JSON فقط: {"title": "عنوان البحث", "header_org": "الترويسة الرسمية إن وجدت", "author_name": "اسم المعد", "department": "التخصص أو الجهة", "due_date": "التاريخ المعتمد إن وجد"}',
-            "منسق دراسات وأبحاث أكاديمية.",
-            mode="fast",
-        ) or {}
-        title = info.get("title") or _clean_title(msg)
-        logos = _extract_and_fetch_logos(msg, max_logos=3)
-        real_refs = _fetch_real_academic_refs(title, limit=8)
-
-        meta_info = {
-            "header_org": info.get("header_org", ""),
-            "author_name": info.get("author_name", ""),
-            "department": info.get("department", ""),
-            "due_date": info.get("due_date", ""),
-        }
-
-        plan = [
-            ("الإهداء والسيرة الذاتية", True, "اكتب صفحة إهداء أكاديمية راقية تليها سيرة ذاتية مختصرة للمتدرب بناءً على البيانات والتخصص المذكورين في الطلب فقط دون اختلاق شهادات أو خبرات أو تواريخ غير مذكورة."),
-            ("شكر وتقدير", True, "اكتب صفحة شكر وتقدير رسمية للجهات العلمية والتدريبية والمشرفين المذكورين في الطلب."),
-            ("فهرس المحتويات", True, ""),
-            ("ملخص البحث", True, "اكتب ملخصاً علمياً شاملاً للبحث (400 كلمة) يوضح خلفية الدراسة، مشكلتها، منهجيتها، وأبرز النتائج المتوقعة."),
-            ("الفصل الأول: الإطار العام للبحث — أولاً: مقدمة البحث", True, "اكتب مقدمة أكاديمية موسعة ومعمقة حول موضوع البحث وأهميته العلمية والعملية (لا تقل عن 900 كلمة)."),
-            ("ثانياً: مشكلة البحث وتساؤلاته", False, "صغ مشكلة البحث بأسلوب علمي دقيق، وحدد السؤال الرئيس والأسئلة الفرعية والفرضيات البحثية بالتفصيل (700 كلمة)."),
-            ("ثالثاً: أهمية البحث", False, "فصّل الأهمية النظرية والتطبيقية للبحث على مستوى التخصص، والمنشأة، وسوق العمل السعودي ورؤية 2030 (600 كلمة)."),
-            ("رابعاً: أهداف البحث وحدوده ومصطلحاته", False, "حدد الأهداف التفصيلية للبحث، والحدود الموضوعية والمكانية والزمانية، والتعريفات الإجرائية للمصطلحات (700 كلمة)."),
-            ("الفصل الثاني: الإطار النظري والدراسة العملية — المبحث الأول: التأصيل النظري والمفاهيم الأساسية", True, "اشرح المفاهيم النظرية والتقنية المرتبطة بموضوع البحث بعمق أكاديمي مع تقسيمها لعناوين فرعية واضحة (1200 كلمة)."),
-            ("المبحث الثاني: البنية المنهجية والتطبيقات الحديثة", False, "استعرض المعمارية البرمجية والتقنيات والأدوات الحديثة المطبقة في المنظومة مدعومة بأمثلة تطبيقية (1200 كلمة)."),
-            ("المبحث الثالث: الدراسات السابقة وتحليل الفجوة البحثية", False, "ناقش وحلل 5 دراسات سابقة محلية وعالمية حديثة في مجال الأنظمة متعددة الوكلاء والأتمتة الذكية وقارن بينها وبين الدراسة الحالية (1000 كلمة)."),
-            ("ثانياً: الدراسة التطبيقية وقياس الأداء المعملي (Benchmarking)", True, "قدم دراسة حالة تطبيقية واختبارات قياس أداء تقنية تقارن بين إنجاز المهام المكتبية والبرمجية بالطريقة التقليدية وإنجازها عبر المنظومة المقترحة، مع تحليل الفروقات الزمنية ونسب التحسن (1200 كلمة)."),
-            ("الفصل الثالث: النتائج والتوصيات — أولاً: مقارنة بين الدراسة النظرية والجوانب العملية", True, "اعقد مقارنة علمية شاملة بين ما ورد في الإطار النظري وما تم رصده في التطبيق العملي للمنظومة (900 كلمة)."),
-            ("ثانياً: التوصيات والخاتمة", False, "اكتب خاتمة شاملة تلخص رحلة البحث، متبوعة بتوصيات عملية قابلة للتنفيذ موجهة للجهات المعنية والباحثين (700 كلمة)."),
-            ("ثالثاً: قائمة المراجع والمصادر (APA)", True, f"رتب قائمة المراجع بنظام APA 7th بدقة عالية مستعيناً بهذه المراجع الحقيقية الموثقة مع إضافة مراجع عربية أكاديمية رصينة في مجال الذكاء الاصطناعي والتحول الرقمي:\n{real_refs}"),
-            ("رابعاً: الملاحق (نموذج التقييم والجداول التحليلية)", True, "صمم بطاقة تقييم تقني وعلمي متكاملة مكونة من 15 معياراً مقسمة على 3 محاور بمقياس ليكرت الخماسي لقياس كفاءة الأتمتة وجودة المخرجات وسهولة الاستخدام."),
-        ]
-
-        sections = []
-        rolling_ctx = ""
-        for idx, (sec_title, new_page, instruction) in enumerate(plan, 1):
-            if not instruction:
-                sections.append((sec_title, "", new_page))
-                continue
-            sys_p = (
-                f"أنت بروفيسور وباحث أكاديمي. تكتب الآن القسم ({sec_title}) من الدراسة العلمية.\n"
-                f"المتطلب: {instruction}\n"
-                "قواعد إلزامية:\n"
-                "- اكتب بأسلوب أكاديمي عربي رصين ومفصل جداً (فقرات متماسكة وعناوين فرعية).\n"
-                "- يُمنع منعاً باتاً الاعتذار أو رفض الكتابة؛ هذا محتوى علمي نظري وتقني بحث.\n"
-                "- يُمنع إعادة صفحة الغلاف أو تكرار ما ورد في الأقسام السابقة.\n"
-                f"- سياق الأقسام السابقة: {rolling_ctx[-600:]}"
-            )
-            body = ai_ask(
-                f"عنوان البحث: {title}\nالتفاصيل: {msg}\nالقسم المطلوب: {sec_title}",
-                sys_p,
-                mode="office",
-                max_tokens=4096,
-                use_cache=False,
-            )
-            if not body or "أعتذر" in body or "لا يمكنني" in body:
-                body = ai_ask(
-                    f"اكتب شرحاً علمياً وتقنياً مفصلاً حول: {sec_title} في سياق موضوع: {title}. المتطلب: {instruction}",
-                    "أنت أكاديمي متخصص في علوم الحاسب والذكاء الاصطناعي. اكتب المحتوى الأكاديمي مباشرة دون مقدمات.",
-                    mode="general",
-                    max_tokens=4096,
-                    use_cache=False,
-                )
-            sections.append((sec_title, body, new_page))
-            rolling_ctx += f" | {sec_title}: {body[:120]}"
-
-        vis_prompt = (
-            f"بناءً على البحث بعنوان ({title})، أنشئ بيانات مقارنة لنسبة تقليص الوقت وتحسن الأداء في المهام الرئيسية.\n"
-            'أرجع JSON فقط: {"chart_title": "نسبة تقليص زمن إنجاز المهام عبر المنظومة %", "labels": ["إعداد التقارير", "العروض التقديمية", "تحليل البيانات", "البحث الأكاديمي"], "values":, "table": [["نوع المهمة", "الطريقة التقليدية", "عبر المنظومة", "نسبة التحسن"], ["إعداد التقارير", "120 دقيقة", "18 دقيقة", "85%"], ["العروض التقديمية", "90 دقيقة", "12 دقيقة", "86.6%"], ["تحليل البيانات", "150 دقيقة", "25 دقيقة", "83.3%"], ["البحث الأكاديمي", "180 دقيقة", "22 دقيقة", "87.7%"]]}'
-        )
-        vis = ai_ask_json(vis_prompt, "محلل إحصائي أكاديمي.", mode="office") or {}
-        chart_d = {"title": vis.get("chart_title", title), "labels": vis.get("labels", []), "values": vis.get("values", [])}
-
-        _build_word_doc(
-            cid,
-            title,
-            "دراسة علمية وبحث تطبيقي متكامل",
-            sections,
-            "Traditional Arabic",
-            f"🎓 تم إنجاز البحث الأكاديمي الشامل (A4، خط 14) مع الشعارات الرسمية والمراجع الحقيقية: *{title}*",
-            "office.deep_research_exported",
-            with_cover=True,
-            chart_data=chart_d,
-            table_rows=vis.get("table"),
-            logos=logos,
-            meta_info=meta_info,
-            body_font_size=14.0,
-        )
-        return
     send_msg(cid, "📄 جاري جلب الشعارات الحقيقية وإعداد الوثيقة والرسوم البيانية...")
     title = _clean_title(msg)
     logos = _extract_and_fetch_logos(msg)
@@ -569,7 +459,7 @@ def make_word(cid: str, msg: str) -> None:
             "النتائج التجريبية والمناقشة",
             "الخاتمة والتوصيات والمراجع",
         ]
-        real_refs = _fetch_real_academic_refs(title)
+        real_refs, real_abstracts = _fetch_real_academic_refs(title, limit=8)
     else:
         out = ai_ask(msg, "ضع 5 محاور استراتيجية لتغطية الموضوع. كل محور في سطر بدون مقدمات:", mode="office")
         heads = [re.sub(r"^[\-\*\#\d\.\s]+", "", s).strip() for s in out.split("\n") if len(s.strip()) > 3][:5] or [
@@ -579,13 +469,17 @@ def make_word(cid: str, msg: str) -> None:
             "مؤشرات القياس",
             "التوصيات",
         ]
-        real_refs = ""
+        real_refs, real_abstracts = "", ""
 
     sections = []
     rolling_context = ""
     for idx, h in enumerate(heads, 1):
         if is_ac:
-            extra_refs = f"\nاعتمد على هذه المراجع العلمية الحقيقية في التوثيق بنظام APA:\n{real_refs}" if (idx in (2, 5) and real_refs) else ""
+            extra_refs = ""
+            if idx == 2 and real_abstracts:
+                extra_refs = f"\nاعتمد على ملخصات هذه الأوراق العلمية الحقيقية في تحليل الدراسات السابقة:\n{real_abstracts[:4000]}"
+            elif idx == 5 and real_refs:
+                extra_refs = f"\nاعتمد على هذه المراجع العلمية الحقيقية في التوثيق بنظام APA:\n{real_refs}"
             sys_p = (
                 f"أنت باحث أكاديمي محترف. اكتب محتوى الفصل رقم ({idx}: {h}) فقط.\n"
                 "يُمنع منعاً باتاً كتابة غلاف أو فهرس أو تكرار المقدمة.\n"
@@ -594,13 +488,13 @@ def make_word(cid: str, msg: str) -> None:
         else:
             sys_p = f"اكتب محتوى المحور ({idx}: {h}) فقط في نقاط منظمة تبدأ بـ (▪) دون تكرار: {rolling_context[:500]}"
 
-        body = ai_ask(f"العنوان: {title}\nالمحور: {h}\nالتفاصيل: {msg}", sys_p, mode="office", max_tokens=3000)
+        body = ai_ask(f"العنوان: {title}\nالمحور: {h}\nالتفاصيل: {msg}", sys_p, mode="office", max_tokens=4096)
         sections.append((h, body, idx == 1))
         rolling_context += f" | {h}: {body[:150]}"
 
     vis_prompt = (
         f"بناءً على موضوع ({title})، أنشئ بيانات مقارنة واقعية.\n"
-        'JSON فقط: {"chart_title": "عنوان الرسم", "labels": ["معيار 1", "معيار 2", "معيار 3", "معيار 4"], "values":, "table": [["المعيار", "الحالي", "المستهدف"], ["...", "...", "..."]]}'
+        'JSON فقط: {"chart_title": "عنوان الرسم", "labels": ["معيار 1", "معيار 2", "معيار 3", "معيار 4"], "values":, "table": [["المعيار", "الحالي", "المستهدف"], ["كفاءة الأداء", "78%", "95%"], ["سرعة الإنجاز", "80%", "96%"]]}'
     )
     vis = ai_ask_json(vis_prompt, "محلل بيانات.", mode="office") or {}
     chart_d = {"title": vis.get("chart_title", title), "labels": vis.get("labels", []), "values": vis.get("values", [])}
@@ -624,6 +518,7 @@ def make_word(cid: str, msg: str) -> None:
 def make_excel(cid: str, msg: str) -> None:
     import matplotlib
     import openpyxl
+    from intelligence.research_agent import ResearchAgent
     from openpyxl.drawing.image import Image as XLImage
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -633,13 +528,15 @@ def make_excel(cid: str, msg: str) -> None:
 
     plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial"]
     _ar = lambda txt: _ar_text(txt)
-    send_msg(cid, "📊 جاري إعداد ملف الإكسل ولوحة المؤشرات والرسوم البيانية...")
+    send_msg(cid, "📊 جاري جمع البيانات الحقيقية وهندسة ملف الإكسل ولوحة المؤشرات والرسوم البيانية...")
     logos = _extract_and_fetch_logos(msg, max_logos=1)
+    live_data = ResearchAgent().deep_research(msg, max_results=5)
 
     prompt = (
-        "أنت محلل بيانات وخبير تصميم لوحات قيادة Excel. أنشئ 3 أقسام مفصولة بسطر === فقط:\n"
+        f"البيانات المرجعية الحية المستخرجة حول الموضوع:\n{live_data[:8000]}\n\n"
+        "أنت محلل بيانات وخبير تصميم لوحات قيادة Excel. بالاعتماد على البيانات أعلاه، أنشئ 3 أقسام مفصولة بسطر === فقط:\n"
         "1: عنوان رسمي للتقرير (3 إلى 6 كلمات بدون أفعال أمر).\n"
-        "2: جدول بيانات من 9 صفوف (صف عناوين + 8 صفوف بيانات واقعية تخص موضوع الطلب) بـ 6 أعمدة مفصولة بـ | فقط:\n"
+        "2: جدول بيانات من 10 صفوف (صف عناوين + 9 صفوف بيانات حقيقية تخص موضوع الطلب) بـ 6 أعمدة مفصولة بـ | فقط:\n"
         "البند أو العنصر | التصنيف | القسم أو النطاق | المحقق الفعلي (رقم 75-115) | المستهدف (رقم 85-100) | الإجراء التطويري\n"
         "3: ملخص تنفيذي من 3 توصيات استراتيجية بدون رموز نجمية.\n"
         "التزم بالفصل بـ === بدون مقدمات."
@@ -781,322 +678,3 @@ def make_excel(cid: str, msg: str) -> None:
             xl_logo = XLImage(logos[0])
             xl_logo.width, xl_logo.height = 75, 55
             ws_dash.add_image(xl_logo, "B2")
-        except Exception:
-            pass
-
-    cards = [
-        ("B", "D", "إجمالي الأداء المحقق", f"=SUM('سجل البيانات والتحليل'!E2:E{last_r})", "1E3A8A"),
-        ("E", "G", "متوسط نسبة الإنجاز", f"{avg_pct}%", "0F766E"),
-        ("H", "J", "الفارق عن المستهدف", f"=SUM('سجل البيانات والتحليل'!H2:H{last_r})", "B45309"),
-        ("K", "M", "نسبة المحققين للمعيار", f"{round((pass_cnt/cnt)*100)}%", "4338CA"),
-    ]
-    ws_dash.row_dimensions[6].height, ws_dash.row_dimensions[7].height = 26, 40
-    for cs, ce, tk, fk, hx in cards:
-        ws_dash.merge_cells(f"{cs}6:{ce}6")
-        ws_dash.merge_cells(f"{cs}7:{ce}7")
-        ws_dash[f"{cs}6"].value, ws_dash[f"{cs}6"].fill, ws_dash[f"{cs}6"].font, ws_dash[f"{cs}6"].alignment = (
-            tk,
-            _fill(hx),
-            Font(color="FFFFFF", size=11, bold=True),
-            aln_c,
-        )
-        ws_dash[f"{cs}7"].value, ws_dash[f"{cs}7"].fill, ws_dash[f"{cs}7"].font, ws_dash[f"{cs}7"].alignment, ws_dash[f"{cs}7"].border = (
-            fk,
-            f_white,
-            Font(color=hx, size=18, bold=True),
-            aln_c,
-            brd,
-        )
-
-    for r_idx in range(9, 27):
-        ws_dash.row_dimensions[r_idx].height = 20
-
-    chart_img = f"/tmp/dash_chart_{uuid.uuid4().hex[:6]}.png"
-    try:
-        if chart_labels:
-            fig, ax = plt.subplots(figsize=(9, 3.6), dpi=140)
-            x_pos = range(len(chart_labels))
-            ax.bar([i - 0.18 for i in x_pos], chart_act, width=0.35, label=_ar("المحقق الفعلي"), color="#1E3A8A")
-            ax.bar([i + 0.18 for i in x_pos], chart_tgt, width=0.35, label=_ar("المستهدف"), color="#F59E0B")
-            ax.set_xticks(list(x_pos))
-            ax.set_xticklabels(chart_labels)
-            ax.legend()
-            ax.grid(axis="y", linestyle="--", alpha=0.4)
-            plt.tight_layout()
-            plt.savefig(chart_img)
-            plt.close(fig)
-            plt.close("all")
-        if os.path.exists(chart_img):
-            img_xl = XLImage(chart_img)
-            img_xl.width, img_xl.height = 820, 330
-            ws_dash.add_image(img_xl, "B9")
-    except Exception as exc:
-        print("Chart Img Err:", exc, flush=True)
-
-    ws_dash.merge_cells("B27:M27")
-    ws_dash["B27"] = "💡 القراءة التحليلية والتوصيات التنفيذية"
-    ws_dash["B27"].fill, ws_dash["B27"].font, ws_dash["B27"].alignment = f_navy, Font(color="FFD166", size=12, bold=True), aln_r
-    ws_dash.row_dimensions[28].height = 28
-    ws_dash.merge_cells("B28:M33")
-    ws_dash["B28"] = summary.replace("**", "").replace("###", "").replace("##", "").strip()
-    ws_dash["B28"].fill, ws_dash["B28"].font, ws_dash["B28"].border = f_white, Font(color="1E293B", size=11), brd
-    ws_dash["B28"].alignment = Alignment(horizontal="right", vertical="top", wrap_text=True)
-
-    safe_fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Dashboard"
-    path = f"/tmp/{safe_fname}_{uuid.uuid4().hex[:6]}.xlsx"
-    wb.save(path)
-    send_file(
-        cid,
-        path,
-        f"{safe_fname}.xlsx",
-        MIME["xlsx"],
-        f"📊 تم إعداد لوحة القيادة: *{title}*\n✨ تشمل: الشعارات الرسمية + بطاقات المؤشرات + سجل البيانات وخطة التطوير.",
-    )
-    BUS.publish("office.excel_exported", {"cid": cid, "title": title})
-    _drop(path, chart_img, *(logos or []))
-    del wb
-    gc.collect()
-
-
-def _inject_slide_animation(slide) -> None:
-    from lxml import etree
-    try:
-        ns_p = "http://openxmlformats.org"
-        trans_xml = f'<p:transition xmlns:p="{ns_p}" spd="med"><p:fade/></p:transition>'
-        slide._element.append(etree.fromstring(trans_xml))
-    except Exception:
-        pass
-
-
-def make_pptx(cid: str, msg: str) -> None:
-    from pptx import Presentation
-    from pptx.dml.color import RGBColor
-    from pptx.enum.text import PP_ALIGN
-    from pptx.util import Inches, Pt
-
-    font_name = _detect_font(msg)
-    send_msg(cid, "📽️ جاري جلب الشعارات الحقيقية وتصميم العرض التقديمي المتحرك بالصور والرسوم...")
-    title = _clean_title(msg)
-    logos = _extract_and_fetch_logos(msg)
-
-    prompt = (
-        f"أنشئ محتوى عرض تقديمي احترافي ومفصل حول: {msg}\n"
-        "اجعل النقاط غنية بالمعلومات التقنية والتنفيذية الدقيقة وتجنب العبارات الإنشائية العامة.\n"
-        'JSON فقط: {"subtitle": "وصف تنفيذي مختصر", "chart": {"title": "مؤشرات الأداء", "labels": ["معيار 1", "معيار 2", "معيار 3", "معيار 4"], "values": [85, 92, 78, 95]}, "slides": [{"heading": "عنوان الشريحة", "points": ["نقطة تفصيلية 1", "نقطة تفصيلية 2", "نقطة تفصيلية 3", "نقطة تفصيلية 4"]}]} (7 شرائح بالعربية الفصحى).'
-    )
-    data = ai_ask_json(prompt, "مصمم عروض تنفيذية وأكاديمية عالمية.", mode="office") or {
-        "subtitle": "عرض تحليلي واستراتيجي شامل",
-        "slides": [{"heading": "نظرة عامة", "points": ["تحديد الأهداف الاستراتيجية", "تحليل البنية المعمارية", "رفع كفاءة الأداء"]}],
-    }
-
-    prs = Presentation()
-    prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
-    blank = prs.slide_layouts[6]
-    NAVY, SLATE, GOLD, WHITE, LIGHT, DARK = (
-        RGBColor(11, 25, 44),
-        RGBColor(30, 62, 98),
-        RGBColor(255, 209, 102),
-        RGBColor(255, 255, 255),
-        RGBColor(248, 250, 252),
-        RGBColor(15, 23, 42),
-    )
-
-    def _p(tf, txt, sz, clr, bold=False, align=PP_ALIGN.RIGHT, sp=0, first=False):
-        p = next(iter(tf.paragraphs)) if first else tf.add_paragraph()
-        p.text, p.alignment, p.font.name, p.font.size, p.font.bold, p.font.color.rgb = (
-            txt,
-            align,
-            font_name,
-            Pt(sz),
-            bold,
-            clr,
-        )
-        if sp:
-            p.space_before = Pt(sp)
-
-    s0 = prs.slides.add_slide(blank)
-    _inject_slide_animation(s0)
-    s0.background.fill.solid()
-    s0.background.fill.fore_color.rgb = NAVY
-    bar = s0.shapes.add_shape(1, 0, Inches(6.8), Inches(13.333), Inches(0.2))
-    bar.fill.solid()
-    bar.fill.fore_color.rgb = GOLD
-    bar.line.fill.background()
-
-    logo_x = Inches(11.2)
-    for lp in logos:
-        try:
-            s0.shapes.add_picture(lp, logo_x, Inches(0.5), height=Inches(1.1))
-            logo_x -= Inches(1.8)
-        except Exception:
-            pass
-
-    tf0 = s0.shapes.add_textbox(Inches(1), Inches(2.2), Inches(11.333), Inches(2.5)).text_frame
-    tf0.word_wrap = True
-    _p(tf0, title, 38, GOLD, True, first=True)
-    _p(tf0, data.get("subtitle", ""), 20, WHITE, sp=14)
-    _p(tf0, f"تاريخ الإصدار: {today_dates()}", 14, RGBColor(148, 163, 184), sp=28)
-
-    temp_imgs = []
-    slide_img = _fetch_visual(title, f"/tmp/ppt_cover_{uuid.uuid4().hex[:6]}.jpg")
-    if slide_img:
-        temp_imgs.append(slide_img)
-        try:
-            s0.shapes.add_picture(slide_img, Inches(0.8), Inches(4.3), width=Inches(3.6))
-        except Exception:
-            pass
-
-    ppt_chart_path = ""
-    c_info = data.get("chart", {})
-    if isinstance(c_info, dict) and c_info.get("labels") and c_info.get("values"):
-        ppt_chart_path = _make_word_chart(
-            c_info.get("title", title),
-            c_info["labels"],
-            c_info["values"],
-            f"/tmp/ppt_ch_{uuid.uuid4().hex[:6]}.png",
-        )
-        if ppt_chart_path:
-            temp_imgs.append(ppt_chart_path)
-
-    slides_list = data.get("slides", [])[:8]
-    for idx, sl in enumerate(slides_list, 1):
-        s = prs.slides.add_slide(blank)
-        _inject_slide_animation(s)
-        s.background.fill.solid()
-        s.background.fill.fore_color.rgb = LIGHT
-        for y_pos, h_sz, clr in ((0, 1.2, NAVY), (1.2, 0.08, GOLD)):
-            sh = s.shapes.add_shape(1, 0, Inches(y_pos), Inches(13.333), Inches(h_sz))
-            sh.fill.solid()
-            sh.fill.fore_color.rgb = clr
-            sh.line.fill.background()
-        if logos:
-            try:
-                s.shapes.add_picture(logos, Inches(0.5), Inches(0.18), height=Inches(0.8))
-            except Exception:
-                pass
-
-        htf = s.shapes.add_textbox(Inches(1.8), Inches(0.25), Inches(10.7), Inches(0.7)).text_frame
-        _p(htf, f"{idx}. {sl.get('heading', '')}", 26, GOLD, True, first=True)
-
-        has_pic = False
-        if idx == max(2, len(slides_list) - 1) and ppt_chart_path:
-            try:
-                s.shapes.add_picture(ppt_chart_path, Inches(0.6), Inches(1.9), width=Inches(5.2))
-                has_pic = True
-            except Exception:
-                pass
-        elif idx in (1, 3, 5):
-            s_pic = _fetch_visual(sl.get("heading", title), f"/tmp/ppt_s{idx}_{uuid.uuid4().hex[:6]}.jpg")
-            if s_pic:
-                temp_imgs.append(s_pic)
-                try:
-                    s.shapes.add_picture(s_pic, Inches(0.7), Inches(1.8), width=Inches(4.5))
-                    has_pic = True
-                except Exception:
-                    pass
-
-        box_x, box_w = (Inches(6.0), Inches(6.6)) if (has_pic and ppt_chart_path and idx == max(2, len(slides_list) - 1)) else (
-            (Inches(5.4), Inches(7.1)) if has_pic else (Inches(1.0), Inches(11.3))
-        )
-        btf = s.shapes.add_textbox(box_x, Inches(1.8), box_w, Inches(4.8)).text_frame
-        btf.word_wrap = True
-        for pi, pt in enumerate(sl.get("points", [])):
-            _p(btf, f"▪ {pt}", 19, DARK, first=(pi == 0))
-            btf.paragraphs[pi].space_after = Pt(14)
-
-        ftf = s.shapes.add_textbox(Inches(0.8), Inches(6.9), Inches(11.7), Inches(0.4)).text_frame
-        _p(ftf, f"{title}  |  شريحة {idx}", 11, SLATE, align=PP_ALIGN.LEFT, first=True)
-
-    fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Presentation"
-    path = f"/tmp/{fname}_{uuid.uuid4().hex[:6]}.pptx"
-    prs.save(path)
-    send_file(
-        cid,
-        path,
-        f"{fname}.pptx",
-        MIME["pptx"],
-        f"📽️ تم تصميم العرض التقديمي المتحرك المدعوم بالشعارات والصور: *{title}*",
-    )
-    BUS.publish("office.pptx_exported", {"cid": cid, "title": title})
-    _drop(path, *temp_imgs, *(logos or []))
-    del prs
-    gc.collect()
-
-
-def make_live_powerbi(cid: str, msg: str) -> None:
-    send_msg(cid, "📊 جاري بناء لوحة القيادة التفاعلية الحية وتجهيز رابط التعديل المباشر...")
-    title = _clean_title(msg)
-    board = None
-
-    if any(k in msg for k in ("إنتاجية", "انتاجية", "الأداء", "الاداء", "kpi")):
-        kpis = sb("GET", "telemetry_kpis", q="?order=id.desc&limit=10") or []
-        if isinstance(kpis, list) and kpis:
-            board = {
-                "title": "لوحة قياس الإنتاجية والأداء الحية",
-                "cols": ["المستخدم", "الوحدة المنفذة", "زمن الإنجاز (ث)", "الوقت الموفر (د)", "مؤشر الجودة %"],
-                "rows": [
-                    [
-                        str(k.get("user_role", "admin")),
-                        str(k.get("unit_used", "orchestrator")),
-                        str(k.get("response_time_sec", 2.1)),
-                        str(k.get("time_saved_min", 25)),
-                        str(k.get("user_growth_score", 96)),
-                    ]
-                    for k in kpis
-                    if isinstance(k, dict)
-                ],
-            }
-
-    if not board:
-        prompt = (
-            f"أنشئ بيانات لوحة قيادة احترافية حول: {msg}\n"
-            'JSON فقط: {"title": "عنوان اللوحة", "cols": ["البند", "القسم", "المحقق", "المستهدف", "الحالة"], "rows": [["...", "...", "95", "100", "ممتاز"]]}'
-        )
-        board = ai_ask_json(prompt, "محلل بيانات محترف. أنشئ 6 صفوف بيانات واقعية.", mode="office")
-
-    if not isinstance(board, dict) or not board.get("rows"):
-        board = {
-            "title": title,
-            "cols": ["البند", "القسم", "المحقق", "المستهدف", "الحالة"],
-            "rows": [
-                ["مؤشر الإنجاز العام", "العمليات", "94", "95", "ممتاز"],
-                ["جودة المخرجات", "الجودة", "98", "95", "متفوق"],
-                ["سرعة الاستجابة", "التقنية", "91", "90", "ممتاز"],
-            ],
-        }
-    saved = sb(
-        "POST",
-        "self_learning_logs",
-        {"user_role": "live_board", "lesson_learned": json.dumps(board, ensure_ascii=False), "is_active": True},
-    )
-    rec = next(iter(saved), {}) if isinstance(saved, list) else (saved or {})
-    bid = rec.get("id", 1) if isinstance(rec, dict) else 1
-    link = f"{RENDER_URL}/board/{bid}" if RENDER_URL else f"/board/{bid}"
-    send_msg(
-        cid,
-        f"📊 *تم إطلاق لوحة القيادة الحية بنجاح:*\n*{board.get('title', title)}*\n\n🔗 *رابط اللوحة التفاعلية للتعديل المباشر:*\n{link}",
-    )
-    BUS.publish("office.live_board_created", {"cid": cid, "board_id": bid})
-
-
-def make_powerbi_kit(cid: str, msg: str) -> None:
-    send_msg(cid, "📈 جاري إعداد نموذج البيانات ومعادلات DAX الاحترافية...")
-    title = _clean_title(msg)
-    logos = _extract_and_fetch_logos(msg, max_logos=1)
-    content = ai_ask(
-        f"الموضوع: {title}\nالتفاصيل: {msg}",
-        "أنت خبير Power BI. صمم نموذج بيانات (Star Schema) واكتب أهم 5 معادلات DAX مع شرح طريقة بناء اللوحة في خطوات واضحة:",
-        mode="office",
-    )
-    sections = [("نموذج البيانات ومعادلات DAX ودليل Power BI", content, True)]
-    _build_word_doc(
-        cid,
-        f"دليل Power BI: {title}",
-        "هندسة البيانات ومعادلات DAX",
-        sections,
-        _detect_font(msg),
-        f"📈 تم إعداد دليل Power BI ومعادلات DAX لـ: *{title}*",
-        "office.powerbi_kit_exported",
-        with_cover=True,
-        logos=logos,
-    )

@@ -29,7 +29,7 @@ from core.event_bus import BUS
 from core.failover_cache import FAILOVER, SMART_CACHE
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; ResearchEngine/2.0)"})
+SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; AlbaraaTechCopilot/3.0)"})
 DEFAULT_TIMEOUT = 110
 
 GEMINI_BASE_URL = URLS["gemini"]
@@ -38,21 +38,21 @@ _rotated = rotated_keys
 _ALERTED_KEYS: set[str] = set()
 
 MODE_ROUTING: dict[str, list[str]] = {
-    "agent_fast": ["groq_fast", "cohere", "gemini", "openrouter"],
-    "agent_deep": ["groq", "samba", "cohere", "gemini", "openrouter"],
-    "arabic": ["cohere", "groq", "gemini", "samba", "openrouter"],
+    "agent_fast": ["groq_fast", "gemini", "cohere", "openrouter"],
+    "agent_deep": ["gemini", "groq", "cohere", "samba", "openrouter"],
+    "arabic": ["gemini", "cohere", "groq", "samba", "openrouter"],
     "fast": ["groq_fast", "gemini", "cohere", "openrouter"],
-    "general": ["groq", "cohere", "gemini", "samba", "openrouter"],
-    "reasoning": ["samba", "groq", "gemini", "cohere", "openrouter"],
-    "coding": ["groq", "samba", "gemini", "openrouter"],
-    "office": ["groq", "cohere", "samba", "gemini", "openrouter"],
+    "general": ["gemini", "groq", "cohere", "samba", "openrouter"],
+    "reasoning": ["gemini", "groq", "samba", "cohere", "openrouter"],
+    "coding": ["gemini", "groq", "samba", "openrouter"],
+    "office": ["gemini", "groq", "cohere", "samba", "openrouter"],
 }
 
 GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.5-flash-lite")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
-    "groq_fast": (URLS["groq_chat"], "openai/gpt-oss-20b"),
-    "groq": (URLS["groq_chat"], "openai/gpt-oss-120b"),
+    "groq_fast": (URLS["groq_chat"], "llama-3.1-8b-instant"),
+    "groq": (URLS["groq_chat"], "llama-3.3-70b-versatile"),
     "samba": (URLS["samba"], "Meta-Llama-3.3-70B-Instruct"),
     "openrouter": (URLS["openrouter"], "openrouter/free"),
 }
@@ -113,12 +113,13 @@ def get_green_instances() -> list[tuple[str, str]]:
         if gid and gtok and gid not in seen_ids:
             instances.append((gid, gtok))
             seen_ids.add(gid)
-
     return instances
+
+
 def _build_green_url(base: str, gid: str, gtok: str, endpoint: str) -> str:
     clean_base = base.rstrip("/")
     if "waInstance" in clean_base:
-        root = clean_base.split("/waInstance")
+        root = clean_base.split("/waInstance")[0]
         return f"{root}/waInstance{gid}/{endpoint}/{gtok}"
     return f"{clean_base}/waInstance{gid}/{endpoint}/{gtok}"
 
@@ -180,8 +181,6 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
             continue
 
     return None
-
-
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     return [{"role": "system", "content": full_sys}, {"role": "user", "content": prompt}]
@@ -209,7 +208,7 @@ def _ask_openai_compat(
     if provider == "openrouter":
         headers["HTTP-Referer"] = "https://onrender.com"
         headers["X-Title"] = "ResearchEngine"
-    payload = {"model": model, "messages": _messages(prompt, system), "temperature": temp, "max_tokens": max_tokens}
+    payload = {"model": model, "messages": _messages(prompt, system), "temperature": temp, "max_tokens": min(max_tokens, 8192)}
     data, status = _post(url, payload, headers, provider)
     try:
         choices = (data or {}).get("choices") or []
@@ -220,14 +219,15 @@ def _ask_openai_compat(
     except (TypeError, AttributeError):
         pass
     return None, status
+
+
 def _ask_gemini(key: str, prompt: str, system: str, temp: float, max_tokens: int) -> tuple[Optional[str], int]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     payload: dict[str, Any] = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": temp, "maxOutputTokens": max_tokens},
+        "generationConfig": {"temperature": temp, "maxOutputTokens": max(max_tokens, 8192)},
         "systemInstruction": {"parts": [{"text": full_sys}]},
     }
-
     last_status = 0
     for model in GEMINI_MODELS:
         data, status = _post(f"{URLS['gemini']}{model}:generateContent?key={key}", payload, tag=f"gemini:{model}")
@@ -253,7 +253,7 @@ def _ask_cohere(key: str, prompt: str, system: str, temp: float, max_tokens: int
         "model": "command-a-03-2025",
         "messages": _messages(prompt, system),
         "temperature": temp,
-        "max_tokens": max_tokens,
+        "max_tokens": min(max_tokens, 4096),
     }
     data, status = _post(URLS["cohere"], payload, headers, "cohere")
     try:
@@ -315,12 +315,14 @@ def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tok
         if idx < len(keys) - 1:
             time.sleep(0.5)
     return None
+
+
 def ai_ask(
     prompt: str,
     system: str = "",
     temperature: float = 0.4,
     mode: str = "general",
-    max_tokens: int = 2048,
+    max_tokens: int = 8192,
     use_cache: bool = True,
 ) -> str:
     if use_cache:
@@ -348,7 +350,7 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
     b64_data = base64.b64encode(image_bytes).decode("utf-8")
     payload: dict[str, Any] = {
         "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": mime_type, "data": b64_data}}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048},
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
     }
     if system:
         payload["systemInstruction"] = {"parts": [{"text": system}]}
@@ -413,135 +415,4 @@ def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict
         return json.loads(cleaned)
     except Exception:
         return {"raw_response": raw, "parse_error": True}
-def check_providers_health() -> dict[str, bool]:
-    return {
-        "gemini": bool(GEM_KEYS),
-        "groq": bool(GROQ_KEYS),
-        "samba": bool(SAMBA_KEYS),
-        "cohere": bool(COHERE_KEYS),
-        "openrouter": bool(OR_KEYS),
-        "cloudflare": bool(CF_ACCOUNT and CF_TOKEN),
-        "supabase": bool(SB_URL and SB_KEY),
-        "green_api": bool(get_green_instances()),
-    }
 
-
-def _ping_single_key(item: tuple[str, int, str]) -> str:
-    provider, idx, k = item
-    masked = f"{k[:6]}...{k[-4:]}" if len(k) > 10 else "***"
-    try:
-        if provider == "openrouter":
-            r = SESSION.get(_url("openrouter.ai", "/api/v1/auth/key"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
-            if r.status_code == 200:
-                info = r.json().get("data", {})
-                usage = round(float(info.get("usage", 0)), 4)
-                limit = info.get("limit")
-                if limit is not None:
-                    rem = round(float(limit) - usage, 4)
-                    bal_txt = f"المتبقي: ${rem} من ${limit}"
-                else:
-                    bal_txt = f"مستهلك: ${usage} / باقة مجانية"
-                return f"🌐 OpenRouter #{idx} (`{masked}`): ✅ نشط ({bal_txt})"
-            if r.status_code in (401, 402, 429):
-                return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
-            return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
-
-        if provider == "gemini":
-            r = SESSION.get(f"{URLS['gemini']}gemini-2.5-flash?key={k}", timeout=8)
-            if r.status_code == 200:
-                return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط (حصة متاحة)"
-            if r.status_code == 429:
-                return f"✨ Gemini #{idx} (`{masked}`): ❌ انتهت الحصة (429)"
-            return f"✨ Gemini #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
-
-        if provider == "groq":
-            r = SESSION.get(_url("api.", "groq.com", "/openai/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
-            if r.status_code == 200:
-                rem_tok = r.headers.get("x-ratelimit-remaining-tokens")
-                extra = f" | المتبقي: {rem_tok} توكن" if rem_tok else ""
-                return f"⚡ Groq #{idx} (`{masked}`): ✅ نشط{extra}"
-            if r.status_code in (402, 429):
-                return f"⚡ Groq #{idx} (`{masked}`): ❌ انتهى الرصيد/الحد ({r.status_code})"
-            return f"⚡ Groq #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
-
-        if provider == "samba":
-            r = SESSION.get(_url("api.", "sambanova.ai", "/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
-            if r.status_code == 200:
-                return f"🚀 SambaNova #{idx} (`{masked}`): ✅ نشط (رصيد متاح)"
-            if r.status_code in (402, 429):
-                return f"🚀 SambaNova #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
-            return f"🚀 SambaNova #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
-
-        if provider == "cohere":
-            r = SESSION.get(_url("api.", "cohere.com", "/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
-            if r.status_code == 200:
-                return f"🧠 Cohere #{idx} (`{masked}`): ✅ نشط (رصيد متاح)"
-            if r.status_code in (402, 429):
-                return f"🧠 Cohere #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
-            return f"🧠 Cohere #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
-    except Exception:
-        return f"⚠️ {provider} #{idx} (`{masked}`): تعذر الاتصال"
-    return ""
-
-
-def inspect_api_keys_report() -> str:
-    try:
-        tasks = []
-        for idx, k in enumerate(OR_KEYS, 1):
-            tasks.append(("openrouter", idx, k))
-        for idx, k in enumerate(GEM_KEYS, 1):
-            tasks.append(("gemini", idx, k))
-        for idx, k in enumerate(GROQ_KEYS, 1):
-            tasks.append(("groq", idx, k))
-        for idx, k in enumerate(SAMBA_KEYS, 1):
-            tasks.append(("samba", idx, k))
-        for idx, k in enumerate(COHERE_KEYS, 1):
-            tasks.append(("cohere", idx, k))
-
-        lines = [f"🔑 *تقرير فحص النظام ({len(tasks)} مفتاح AI + الخدمات):*\n"]
-
-        if tasks:
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                results = list(pool.map(_ping_single_key, tasks))
-            lines.extend([r for r in results if r])
-        else:
-            lines.append("⚪ لا توجد مفاتيح ذكاء اصطناعي مسجلة.")
-
-        lines.append("\n🛠️ *الخدمات الأساسية:*")
-        if CF_ACCOUNT and CF_TOKEN:
-            try:
-                cf_r = SESSION.get(
-                    _url("api.", "cloudflare.com", f"/client/v4/accounts/{CF_ACCOUNT}/tokens/verify"),
-                    headers={"Authorization": f"Bearer {CF_TOKEN}"},
-                    timeout=8,
-                )
-                cf_st = "✅ نشط" if cf_r.status_code == 200 else f"❌ خطأ ({cf_r.status_code})"
-            except Exception:
-                cf_st = "⚠️ تعذر الاتصال"
-        else:
-            cf_st = "⚪ غير مفعّل"
-        lines.append(f"  • *Cloudflare AI*: {cf_st}")
-
-        sb_st = "✅ مفعّل" if (SB_URL and SB_KEY) else "❌ ناقص"
-        lines.append(f"  • *Supabase DB*: {sb_st}")
-
-        green_list = get_green_instances()
-        if green_list:
-            base = GREEN_BASE.rstrip("/")
-            for idx, (gid, gtok) in enumerate(green_list, 1):
-                try:
-                    st_url = _build_green_url(base, gid, gtok, "getStateInstance")
-                    gr = SESSION.get(st_url, timeout=8)
-                    state = gr.json().get("stateInstance", "unknown") if gr.status_code == 200 else f"Err {gr.status_code}"
-                    tag = f"GreenAPI:{gid[-4:]}"
-                    depleted = " (انتهت الباقة الشهرية)" if tag in _ALERTED_KEYS else ""
-                    icon = "✅" if (state == "authorized" and not depleted) else "❌"
-                    lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): {icon} {state}{depleted}")
-                except Exception:
-                    lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): ⚠️ تعذر الفحص")
-        else:
-            lines.append("  • *Green API*: ❌ ناقص")
-
-        return "\n".join(lines)
-    except Exception as exc:
-        return f"⚠️ حدث خطأ أثناء الفحص: {exc}"

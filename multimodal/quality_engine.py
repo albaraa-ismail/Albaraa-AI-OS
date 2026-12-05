@@ -192,4 +192,57 @@ def add_unified_metrics_table(doc: Document, metrics: list[dict[str, Any]]) -> N
             cell.text = val
             set_rtl(cell.paragraphs[0])
 
+def fetch_wikimedia_logo(entity_name: str) -> Optional[bytes]:
+    """جلب الشعار الرسمي للجهة من Wikimedia API الموثوقة دون حظر."""
+    try:
+        api = "https://wikimedia.org"
+        params = {
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": f"filetype:bitmap {entity_name} logo",
+            "gsrnamespace": 6,
+            "gsrlimit": 3,
+            "prop": "imageinfo",
+            "iiprop": "url",
+            "format": "json",
+        }
+        headers = {"User-Agent": "AlbaraaResearchBot/1.0"}
+        res = requests.get(api, params=params, headers=headers, timeout=10).json()
+        pages = res.get("query", {}).get("pages", {})
+        for p in pages.values():
+            url = p.get("imageinfo", [{}])[0].get("url")
+            if url:
+                img_r = requests.get(url, headers=headers, timeout=10)
+                if img_r.status_code == 200 and len(img_r.content) > 2000:
+                    return img_r.content
+    except Exception:
+        pass
+    return None
+
+def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
+    """توليد مخطط معماري هندسي عربي احترافي للطبقات الست."""
+    layers = [
+        ("طبقة القنوات والروبوتية (channels/)", "#0F172A"),
+        ("طبقة الأمن السيبراني (security/)", "#1E3A8A"),
+        ("طبقة النواة والتنسيق المركزي (core/)", "#0369A1"),
+        ("المعالجة متعددة الوسائط (multimodal/)", "#0D9488"),
+        ("طبقة الذكاء والذاكرة الهجينة (intelligence/)", "#2563EB"),
+        ("طبقة الرصد والتقييم المعياري (telemetry/)", "#D97706"),
+    ]
+    fig, ax = plt.subplots(figsize=(8.5, 5.2), dpi=300)
+    ax.axis("off")
+    ax.set_title(ar_text("المعمارية الهندسية المتكاملة للمنظومة"), fontsize=14, fontweight="bold", pad=12, color="#0F172A")
+
+    y_pos = 0.85
+    for title, color in layers:
+        rect = plt.Rectangle((0.12, y_pos - 0.09), 0.76, 0.10, facecolor=color, edgecolor="white", linewidth=2, transform=ax.transAxes)
+        ax.add_patch(rect)
+        ax.text(0.5, y_pos - 0.04, ar_text(title), color="white", fontsize=11, fontweight="bold", ha="center", va="center", transform=ax.transAxes)
+        y_pos -= 0.145
+
+    out_path = OUTPUT_DIR / filename
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=300)
+    plt.close(fig)
+    return str(out_path)
 

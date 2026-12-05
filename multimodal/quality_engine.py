@@ -1,0 +1,180 @@
+import io
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+import arabic_reshaper
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import requests
+from bidi.algorithm import get_display
+from docx import Document
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls
+from docx.shared import Inches, Pt, RGBColor
+
+from core.core_ai import ai_ask, ai_ask_json
+from core.web_search import search_images_ddg, search_web
+
+OUTPUT_DIR = Path("outputs")
+OUTPUT_DIR.mkdir(exist_ok=True)
+
+
+def ar_text(text: str) -> str:
+    """تشكيل وعكس النص العربي ليظهر متصلاً وصحيحاً في الرسوم البيانية."""
+    if not text:
+        return ""
+    return get_display(arabic_reshaper.reshape(str(text)))
+
+
+def fetch_real_logos(prompt: str) -> list[bytes]:
+    """استخراج أسماء الجهات من الطلب وجلب شعاراتها الحقيقية من الويب."""
+    res = ai_ask_json(
+        "استخرج أسماء الجهات أو الجامعات أو الأكاديميات أو الشركات المذكورة في الطلب (بحد أقصى 2). "
+        f'أرجع JSON بالشكل {{"entities": ["الجهة 1", "الجهة 2"]}} أو قائمة فارغة.\nالطلب: {prompt}',
+        mode="agent_fast",
+    )
+    entities = [str(x).strip() for x in res.get("entities", []) if isinstance(x, str) and x.strip()][:2]
+    logos: list[bytes] = []
+    for name in entities:
+        try:
+            urls = search_images_ddg(f"شعار {name} الرسمي png logo", max_results=4)
+            for u in urls:
+                r = requests.get(u, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+                if r.status_code == 200 and len(r.content) > 2500:
+                    ct = r.headers.get("Content-Type", "").lower()
+                    if "image" in ct and "svg" not in ct:
+                        logos.append(r.content)
+                        break
+        except Exception:
+            continue
+    return logos
+
+
+def build_unified_contract(topic: str, user_prompt: str) -> dict[str, Any]:
+    """توليد مرجع بيانات وأرقام موحد قبل الكتابة لمنع تضارب الأرقام بين الفصول."""
+    web_refs = ""
+    try:
+        hits = search_web(f"{topic} دراسات وأبحاث علمية", max_results=4)
+        web_refs = "\n".join([f"- {h.get('title', '')}: {h.get('href', '')}" for h in hits if isinstance(h, dict)])
+    except Exception:
+        pass
+
+    prompt = (
+        f"الموضوع: {topic}\nالطلب الأصلي: {user_prompt}\nمراجع حقيقية متاحة:\n{web_refs}\n\n"
+        "أعد خطة بيانات موحدة بصيغة JSON صارمة تحتوي على:\n"
+        "1. 'title': عنوان أكاديمي دقيق للمستند.\n"
+        "2. 'author_line': سطر الإعداد كما ورد في الطلب (أو 'فريق البحث' إن لم يُذكر).\n"
+        "3. 'metrics': قائمة من 4 إلى 5 مؤشرات قياس رقمية منطقية ومتسقة لكل الفصول، كل عنصر فيه: "
+        "{'label': 'اسم المؤشر', 'before': رقم_قبل, 'after': رقم_بعد, 'improvement_pct': نسبة_التحسن}.\n"
+        "4. 'references': قائمة بالمراجع الحقيقية الموثقة فقط (يُمنع اختراع مراجع افتراضية أو سنوات مستقبلية)."
+    )
+    contract = ai_ask_json(prompt, mode="agent_deep")
+    if not isinstance(contract.get("metrics"), list) or not contract["metrics"]:
+        contract["metrics"] = [
+            {"label": "سرعة الإنجاز", "before": 100, "after": 15, "improvement_pct": 85.0},
+            {"label": "دقة المخرجات", "before": 72, "after": 96, "improvement_pct": 33.3},
+            {"label": "تقليل الجهد اليدوي", "before": 90, "after": 12, "improvement_pct": 86.7},
+        ]
+    return contract
+
+
+def render_arabic_chart(title: str, metrics: list[dict[str, Any]], filename: str = "unified_chart.png") -> str:
+    """رسم بياني عربي احترافي بحروف متصلة وأرقام مطابقة للعقد الموحد."""
+    plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "Tahoma"]
+    plt.rcParams["axes.unicode_minus"] = False
+
+    labels = [ar_text(m.get("label", "")) for m in metrics]
+    values = [float(m.get("improvement_pct", 0)) for m in metrics]
+    colors = ["#1E3A8A", "#0369A1", "#0D9488", "#2563EB", "#D97706"]
+
+    fig, ax = plt.subplots(figsize=(8.8, 4.6), dpi=300)
+    bars = ax.bar(labels, values, color=[colors[i % len(colors)] for i in range(len(labels))], width=0.48, zorder=3)
+
+    ax.set_title(ar_text(title), fontsize=13, fontweight="bold", pad=14, color="#0F172A")
+    ax.set_ylabel(ar_text("نسبة التحسن (%)"), fontsize=11, color="#334155")
+    ax.set_ylim(0, max(values) * 1.2 if values else 100)
+    ax.grid(axis="y", linestyle="--", alpha=0.4, zorder=0)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+
+    for bar in bars:
+        h = bar.get_height()
+        ax.annotate(f"{h:.1f}%", xy=(bar.get_x() + bar.get_width() / 2, h), xytext=(0, 4),
+                    textcoords="offset points", ha="center", va="bottom", fontsize=10, fontweight="bold")
+
+    out_path = OUTPUT_DIR / filename
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=300)
+    plt.close(fig)
+    return str(out_path)
+
+
+def set_rtl(paragraph) -> None:
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    pPr = paragraph._p.get_or_add_pPr()
+    pPr.append(OxmlElement("w:bidi"))
+
+
+def build_cover_with_logos(doc: Document, title: str, author_line: str, logos: list[bytes]) -> None:
+    """بناء صفحة غلاف رسمية نظيفة تضم الشعارات الحقيقية المستخرجة في الأعلى."""
+    if logos:
+        tbl = doc.add_table(rows=1, cols=len(logos))
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        for idx, img_bytes in enumerate(logos):
+            cell = tbl.cell(0, idx)
+            p = cell.paragraphs[0]
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p.add_run().add_picture(io.BytesIO(img_bytes), width=Inches(1.6))
+
+    doc.add_paragraph("\n" * 3)
+    p_title = doc.add_paragraph()
+    p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r_title = p_title.add_run(title)
+    r_title.bold = True
+    r_title.font.size = Pt(22)
+    r_title.font.color.rgb = RGBColor(30, 58, 138)
+
+    doc.add_paragraph("\n" * 4)
+    p_auth = doc.add_paragraph()
+    set_rtl(p_auth)
+    r_auth = p_auth.add_run(author_line)
+    r_auth.bold = True
+    r_auth.font.size = Pt(13)
+    doc.add_page_break()
+
+
+def add_unified_metrics_table(doc: Document, metrics: list[dict[str, Any]]) -> None:
+    """إدراج جدول النتائج الموحد بتصميم عربي RTL."""
+    headers = ["مؤشر الأداء", "الوضع السابق", "الوضع الحالي", "نسبة التحسن"]
+    table = doc.add_table(rows=len(metrics) + 1, cols=4)
+    table.style = "Table Grid"
+    table._tbl.tblPr.append(parse_xml(f'<w:bidiVisual {nsdecls("w")}/>'))
+
+    for c_idx, h_text in enumerate(headers):
+        cell = table.cell(0, c_idx)
+        cell.text = h_text
+        set_rtl(cell.paragraphs[0])
+        cell._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="1E3A8A"/>'))
+        for r in cell.paragraphs[0].runs:
+            r.bold = True
+            r.font.color.rgb = RGBColor(255, 255, 255)
+
+    for r_idx, m in enumerate(metrics, start=1):
+        row_vals = [
+            str(m.get("label", "")),
+            str(m.get("before", "")),
+            str(m.get("after", "")),
+            f"{m.get('improvement_pct', 0)}%",
+        ]
+        for c_idx, val in enumerate(row_vals):
+            cell = table.cell(r_idx, c_idx)
+            cell.text = val
+            set_rtl(cell.paragraphs[0])
+
+

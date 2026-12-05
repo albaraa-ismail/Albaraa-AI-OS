@@ -11,6 +11,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import requests
 from bidi.algorithm import get_display
+from ddgs import DDGS
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -19,7 +20,6 @@ from docx.oxml.ns import nsdecls
 from docx.shared import Inches, Pt, RGBColor
 
 from core.core_ai import ai_ask, ai_ask_json
-from core.web_search import search_images_ddg, search_web
 
 OUTPUT_DIR = Path("outputs")
 OUTPUT_DIR.mkdir(exist_ok=True)
@@ -30,6 +30,14 @@ def ar_text(text: str) -> str:
     if not text:
         return ""
     return get_display(arabic_reshaper.reshape(str(text)))
+
+
+def search_web(query: str, max_results: int = 4) -> list[dict[str, Any]]:
+    try:
+        with DDGS() as ddgs:
+            return list(ddgs.text(query, max_results=max_results))
+    except Exception:
+        return []
 
 
 def fetch_real_logos(prompt: str) -> list[bytes]:
@@ -43,8 +51,12 @@ def fetch_real_logos(prompt: str) -> list[bytes]:
     logos: list[bytes] = []
     for name in entities:
         try:
-            urls = search_images_ddg(f"شعار {name} الرسمي png logo", max_results=4)
-            for u in urls:
+            with DDGS() as ddgs:
+                imgs = list(ddgs.images(f"شعار {name} الرسمي png logo", max_results=4))
+            for item in imgs:
+                u = item.get("image") or item.get("url")
+                if not u:
+                    continue
                 r = requests.get(u, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
                 if r.status_code == 200 and len(r.content) > 2500:
                     ct = r.headers.get("Content-Type", "").lower()
@@ -54,7 +66,6 @@ def fetch_real_logos(prompt: str) -> list[bytes]:
         except Exception:
             continue
     return logos
-
 
 def build_unified_contract(topic: str, user_prompt: str) -> dict[str, Any]:
     """توليد مرجع بيانات وأرقام موحد قبل الكتابة لمنع تضارب الأرقام بين الفصول."""

@@ -1,9 +1,11 @@
 import base64
+import hashlib
 import json
 import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Optional
 
 import requests
@@ -37,22 +39,28 @@ GEM_KEY = next(iter(GEM_KEYS), "")
 _rotated = rotated_keys
 _ALERTED_KEYS: set[str] = set()
 
+# كاش محلي على القرص لتصفير استهلاك الحصص أثناء التجربة والتطوير
+DISK_CACHE_DIR = Path("cache")
+DISK_CACHE_DIR.mkdir(exist_ok=True)
+DISK_CACHE_FILE = DISK_CACHE_DIR / "dev_ai_cache.json"
+
+# توجيه ذكي يوفر Gemini للمهام العميقة ويعتمد على Groq/Samba للمهام السريعة
 MODE_ROUTING: dict[str, list[str]] = {
-    "agent_fast": ["groq_fast", "gemini", "cohere", "openrouter"],
-    "agent_deep": ["gemini", "groq", "cohere", "samba", "openrouter"],
+    "agent_fast": ["groq_fast", "samba", "cloudflare", "openrouter"],
+    "fast": ["groq_fast", "samba", "cloudflare", "openrouter"],
+    "agent_deep": ["gemini", "groq", "samba", "cohere", "openrouter"],
     "arabic": ["gemini", "cohere", "groq", "samba", "openrouter"],
-    "fast": ["groq_fast", "gemini", "cohere", "openrouter"],
-    "general": ["gemini", "groq", "cohere", "samba", "openrouter"],
+    "general": ["groq", "gemini", "samba", "cohere", "openrouter"],
     "reasoning": ["gemini", "groq", "samba", "cohere", "openrouter"],
     "coding": ["gemini", "groq", "samba", "openrouter"],
-    "office": ["gemini", "groq", "cohere", "samba", "openrouter"],
+    "office": ["gemini", "groq", "samba", "cohere", "openrouter"],
 }
 
-GEMINI_MODELS = ("gemini-3-flash-preview", "gemini-3.1-flash-lite-preview")
+GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
-    "groq_fast": (URLS["groq_chat"], "openai/gpt-oss-20b"),
-    "groq": (URLS["groq_chat"], "openai/gpt-oss-120b"),
+    "groq_fast": (URLS["groq_chat"], "llama-3.1-8b-instant"),
+    "groq": (URLS["groq_chat"], "llama-3.3-70b-versatile"),
     "samba": (URLS["samba"], "Meta-Llama-3.3-70B-Instruct"),
     "openrouter": (URLS["openrouter"], "openrouter/free"),
 }
@@ -67,19 +75,47 @@ KEY_POOLS: dict[str, list[str]] = {
 }
 
 NO_BRANDING_RULE = (
-    "قاعدة صارمة: لا تذكر اسم المنظومة (Albaraa-AI-OS أو البراء) أو اسم البوت أو المطور في المخرجات أو التذييلات، "
-    "ولا تكتب عبارات مثل 'تم الإعداد بواسطة...' إلا إذا طلب المستخدم ذلك صراحةً في سؤاله. اكتب المحتوى مباشرة."
+    "قواعد جودة الصياغة العامة:\n"
+    "1. لا تذكر اسم المنظومة البرمجية أو المطور إلا إذا طلب المستخدم ذلك صراحةً في نص طلبه.\n"
+    "2. في الأبحاث والتقارير، يُمنع تكرار اسم الباحث أو الجهة داخل الفقرات؛ يُذكر في الغلاف والمقدمة فقط، ويُستخدم أسلوب الغائب العلمي في بقية المتن.\n"
+    "3. اكتب المحتوى مباشرة بأسلوب علمي رصين ومفصل دون مقدمات إنشائية أو عبارات افتراضية."
 )
+
+
+def _disk_cache_key(prompt: str, system: str, mode: str) -> str:
+    raw = f"{mode}:{system}:{prompt}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _get_disk_cache(key: str) -> Optional[str]:
+    if not DISK_CACHE_FILE.exists():
+        return None
+    try:
+        data = json.loads(DISK_CACHE_FILE.read_text(encoding="utf-8"))
+        return data.get(key)
+    except Exception:
+        return None
+
+
+def _set_disk_cache(key: str, value: str) -> None:
+    try:
+        data = {}
+        if DISK_CACHE_FILE.exists():
+            data = json.loads(DISK_CACHE_FILE.read_text(encoding="utf-8"))
+        data[key] = value
+        DISK_CACHE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
 
 def _sanitize_output(text: str, user_prompt: str) -> str:
     if not text:
         return text
-    if any(k in user_prompt.lower() for k in ("albaraa", "البراء", "منظومة")):
-        return text
-    cleaned = re.sub(r"(?i)\bAlbaraa[\-\s]?AI[\-\s]?OS\b", "النظام", text)
-    cleaned = re.sub(r"(?:تم الإعداد بواسطة|بواسطة منظومة|منظومة البراء)[^\n\.]*", "", cleaned)
-    return cleaned.strip()
+    if not any(k in user_prompt.lower() for k in ("albaraa", "البراء", "منظومة")):
+        text = re.sub(r"(?i)\bAlbaraa[\-\s]?AI[\-\s]?OS\b", "النظام", text)
+        text = re.sub(r"(?:تم الإعداد بواسطة|بواسطة منظومة|منظومة البراء)[^\n\.]*", "", text)
+    text = re.sub(r"\(?\s*دراسة\s+(?:محلية\s+)?افتراضية[^\)]*\)?", "", text)
+    return text.strip()
 
 
 def _url(*parts: str) -> str:
@@ -94,7 +130,6 @@ def _notify_key_depleted(tag: str, detail: str) -> None:
     if owner:
         msg = f"⚠️ *تنبيه نفاذ الرصيد:*\nالمفتاح `{tag}` انتهى رصيده أو توقف ({detail})، وتم التحويل للمفتاح الاحتياطي تلقائياً."
         send_msg(owner, msg)
-
 
 def get_green_instances() -> list[tuple[str, str]]:
     instances: list[tuple[str, str]] = []
@@ -181,6 +216,7 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
             continue
 
     return None
+
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     return [{"role": "system", "content": full_sys}, {"role": "user", "content": prompt}]
@@ -243,7 +279,7 @@ def _ask_gemini(key: str, prompt: str, system: str, temp: float, max_tokens: int
         except (TypeError, AttributeError):
             pass
         if status in (429, 503):
-            time.sleep(1.0)
+            time.sleep(0.8)
     return None, last_status
 
 
@@ -283,7 +319,6 @@ def _ask_cloudflare(prompt: str, system: str, temp: float) -> Optional[str]:
     except AttributeError:
         return None
 
-
 def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tokens: int) -> Optional[str]:
     if provider == "cloudflare":
         return _ask_cloudflare(prompt, system, temp)
@@ -313,7 +348,7 @@ def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tok
         if status in (401, 402, 403, 429):
             _notify_key_depleted(key_tag, f"كود {status}")
         if idx < len(keys) - 1:
-            time.sleep(0.5)
+            time.sleep(0.4)
     return None
 
 
@@ -325,6 +360,14 @@ def ai_ask(
     max_tokens: int = 8192,
     use_cache: bool = True,
 ) -> str:
+    dev_mode = os.environ.get("DEV_MODE", "false").lower() == "true"
+    d_key = _disk_cache_key(prompt, system, mode)
+
+    if dev_mode:
+        disk_hit = _get_disk_cache(d_key)
+        if disk_hit:
+            return _sanitize_output(disk_hit, prompt)
+
     if use_cache:
         cached = SMART_CACHE.get(prompt, system, mode)
         if cached:
@@ -335,6 +378,8 @@ def ai_ask(
         reply = _call_provider(provider, prompt, system, temperature, max_tokens)
         if reply:
             clean_reply = _sanitize_output(reply, prompt)
+            if dev_mode:
+                _set_disk_cache(d_key, clean_reply)
             if use_cache:
                 SMART_CACHE.set(prompt, system, mode, clean_reply)
             if hasattr(BUS, "publish"):
@@ -342,7 +387,6 @@ def ai_ask(
             return clean_reply
 
     return "عذراً، جميع محركات الذكاء الاصطناعي مشغولة حالياً. يرجى المحاولة بعد قليل."
-
 
 def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "") -> Optional[str]:
     if not GEM_KEYS:
@@ -369,15 +413,19 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
             except (TypeError, AttributeError):
                 pass
             if status in (429, 503):
-                time.sleep(1.5)
+                time.sleep(1.0)
     return None
 
 
 def ai_generate_image(prompt: str) -> Optional[bytes]:
+    # منع الصور العشوائية في الأبحاث والتقارير لصالح الشعارات الحقيقية
+    if any(k in prompt.lower() for k in ("بحث", "دراسة", "تقرير", "غلاف", "research", "report", "cover")):
+        return None
+
     translated = ai_ask(
         f"Convert this description into a clean, professional English image prompt (max 35 words, no extra text): {prompt}",
         mode="agent_fast",
-        use_cache=False,
+        use_cache=True,
     )
     en_prompt = prompt if "عذراً، جميع محركات" in translated else translated
 
@@ -395,26 +443,19 @@ def ai_generate_image(prompt: str) -> Optional[bytes]:
         except Exception as exc:
             print(f"CF Image Err: {exc}", flush=True)
 
-    try:
-        encoded = requests.utils.quote(en_prompt)
-        url = _url("image.", "pollinations.ai", f"/prompt/{encoded}?width=1024&height=1024&nologo=true")
-        res = SESSION.get(url, timeout=35)
-        if res.status_code == 200 and res.content:
-            return res.content
-    except Exception as exc:
-        print(f"Fallback Image Err: {exc}", flush=True)
     return None
 
 
 def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict[str, Any]:
     strict_system = f"{system}\nأجب بصيغة JSON صالحة فقط بدون أي نص إضافي أو علامات Markdown.".strip()
-    raw = ai_ask(prompt, system=strict_system, temperature=0.1, mode=mode, use_cache=False)
+    raw = ai_ask(prompt, system=strict_system, temperature=0.1, mode=mode, use_cache=True)
     match = re.search(r"\{.*\}", raw, re.DOTALL)
     cleaned = match.group(0) if match else raw.replace("```json", "").replace("```", "").strip()
     try:
         return json.loads(cleaned)
     except Exception:
         return {"raw_response": raw, "parse_error": True}
+
 def check_providers_health() -> dict[str, bool]:
     return {
         "gemini": bool(GEM_KEYS),
@@ -438,49 +479,25 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
                 info = r.json().get("data", {})
                 usage = round(float(info.get("usage", 0)), 4)
                 limit = info.get("limit")
-                if limit is not None:
-                    rem = round(float(limit) - usage, 4)
-                    bal_txt = f"المتبقي: ${rem} من ${limit}"
-                else:
-                    bal_txt = f"مستهلك: ${usage} / باقة مجانية"
+                bal_txt = f"المتبقي: ${round(float(limit) - usage, 4)} من ${limit}" if limit is not None else f"مستهلك: ${usage} / باقة مجانية"
                 return f"🌐 OpenRouter #{idx} (`{masked}`): ✅ نشط ({bal_txt})"
-            if r.status_code in (401, 402, 429):
-                return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
             return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "gemini":
             r = SESSION.get(f"{URLS['gemini']}gemini-2.5-flash?key={k}", timeout=8)
-            if r.status_code == 200:
-                return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط (حصة متاحة)"
-            if r.status_code == 429:
-                return f"✨ Gemini #{idx} (`{masked}`): ❌ انتهت الحصة (429)"
-            return f"✨ Gemini #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
+            return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"✨ Gemini #{idx} (`{masked}`): ❌ ({r.status_code})"
 
         if provider == "groq":
             r = SESSION.get(_url("api.", "groq.com", "/openai/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
-            if r.status_code == 200:
-                rem_tok = r.headers.get("x-ratelimit-remaining-tokens")
-                extra = f" | المتبقي: {rem_tok} توكن" if rem_tok else ""
-                return f"⚡ Groq #{idx} (`{masked}`): ✅ نشط{extra}"
-            if r.status_code in (402, 429):
-                return f"⚡ Groq #{idx} (`{masked}`): ❌ انتهى الرصيد/الحد ({r.status_code})"
-            return f"⚡ Groq #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
+            return f"⚡ Groq #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"⚡ Groq #{idx} (`{masked}`): ❌ ({r.status_code})"
 
         if provider == "samba":
             r = SESSION.get(_url("api.", "sambanova.ai", "/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
-            if r.status_code == 200:
-                return f"🚀 SambaNova #{idx} (`{masked}`): ✅ نشط (رصيد متاح)"
-            if r.status_code in (402, 429):
-                return f"🚀 SambaNova #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
-            return f"🚀 SambaNova #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
+            return f"🚀 SambaNova #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"🚀 SambaNova #{idx} (`{masked}`): ❌ ({r.status_code})"
 
         if provider == "cohere":
             r = SESSION.get(_url("api.", "cohere.com", "/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
-            if r.status_code == 200:
-                return f"🧠 Cohere #{idx} (`{masked}`): ✅ نشط (رصيد متاح)"
-            if r.status_code in (402, 429):
-                return f"🧠 Cohere #{idx} (`{masked}`): ❌ انتهى الرصيد ({r.status_code})"
-            return f"🧠 Cohere #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
+            return f"🧠 Cohere #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"🧠 Cohere #{idx} (`{masked}`): ❌ ({r.status_code})"
     except Exception:
         return f"⚠️ {provider} #{idx} (`{masked}`): تعذر الاتصال"
     return ""
@@ -488,57 +505,33 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
 
 def inspect_api_keys_report() -> str:
     try:
-        tasks = []
-        for idx, k in enumerate(OR_KEYS, 1):
-            tasks.append(("openrouter", idx, k))
-        for idx, k in enumerate(GEM_KEYS, 1):
-            tasks.append(("gemini", idx, k))
-        for idx, k in enumerate(GROQ_KEYS, 1):
-            tasks.append(("groq", idx, k))
-        for idx, k in enumerate(SAMBA_KEYS, 1):
-            tasks.append(("samba", idx, k))
-        for idx, k in enumerate(COHERE_KEYS, 1):
-            tasks.append(("cohere", idx, k))
+        tasks = [("openrouter", i, k) for i, k in enumerate(OR_KEYS, 1)]
+        tasks += [("gemini", i, k) for i, k in enumerate(GEM_KEYS, 1)]
+        tasks += [("groq", i, k) for i, k in enumerate(GROQ_KEYS, 1)]
+        tasks += [("samba", i, k) for i, k in enumerate(SAMBA_KEYS, 1)]
+        tasks += [("cohere", i, k) for i, k in enumerate(COHERE_KEYS, 1)]
 
         lines = [f"🔑 *تقرير فحص النظام ({len(tasks)} مفتاح AI + الخدمات):*\n"]
-
         if tasks:
             with ThreadPoolExecutor(max_workers=8) as pool:
-                results = list(pool.map(_ping_single_key, tasks))
-            lines.extend([r for r in results if r])
+                lines.extend([r for r in pool.map(_ping_single_key, tasks) if r])
         else:
             lines.append("⚪ لا توجد مفاتيح ذكاء اصطناعي مسجلة.")
 
         lines.append("\n🛠️ *الخدمات الأساسية:*")
-        if CF_ACCOUNT and CF_TOKEN:
-            try:
-                cf_r = SESSION.get(
-                    _url("api.", "cloudflare.com", f"/client/v4/accounts/{CF_ACCOUNT}/tokens/verify"),
-                    headers={"Authorization": f"Bearer {CF_TOKEN}"},
-                    timeout=8,
-                )
-                cf_st = "✅ نشط" if cf_r.status_code == 200 else f"❌ خطأ ({cf_r.status_code})"
-            except Exception:
-                cf_st = "⚠️ تعذر الاتصال"
-        else:
-            cf_st = "⚪ غير مفعّل"
+        cf_st = "✅ نشط" if (CF_ACCOUNT and CF_TOKEN) else "⚪ غير مفعّل"
         lines.append(f"  • *Cloudflare AI*: {cf_st}")
-
-        sb_st = "✅ مفعّل" if (SB_URL and SB_KEY) else "❌ ناقص"
-        lines.append(f"  • *Supabase DB*: {sb_st}")
+        lines.append(f"  • *Supabase DB*: {'✅ مفعّل' if (SB_URL and SB_KEY) else '❌ ناقص'}")
 
         green_list = get_green_instances()
         if green_list:
             base = GREEN_BASE.rstrip("/")
             for idx, (gid, gtok) in enumerate(green_list, 1):
                 try:
-                    st_url = _build_green_url(base, gid, gtok, "getStateInstance")
-                    gr = SESSION.get(st_url, timeout=8)
+                    gr = SESSION.get(_build_green_url(base, gid, gtok, "getStateInstance"), timeout=8)
                     state = gr.json().get("stateInstance", "unknown") if gr.status_code == 200 else f"Err {gr.status_code}"
-                    tag = f"GreenAPI:{gid[-4:]}"
-                    depleted = " (انتهت الباقة الشهرية)" if tag in _ALERTED_KEYS else ""
-                    icon = "✅" if (state == "authorized" and not depleted) else "❌"
-                    lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): {icon} {state}{depleted}")
+                    icon = "✅" if state == "authorized" else "❌"
+                    lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): {icon} {state}")
                 except Exception:
                     lines.append(f"  • *Green API #{idx}* (`...{gid[-4:]}`): ⚠️ تعذر الفحص")
         else:

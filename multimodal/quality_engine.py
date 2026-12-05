@@ -195,7 +195,7 @@ def add_unified_metrics_table(doc: Document, metrics: list[dict[str, Any]]) -> N
 def fetch_wikimedia_logo(entity_name: str) -> Optional[bytes]:
     """جلب الشعار الرسمي للجهة من Wikimedia API الموثوقة دون حظر."""
     try:
-        api = "https://wikimedia.org"
+        api = "https://" + "commons.wikimedia.org/w/api.php"
         params = {
             "action": "query",
             "generator": "search",

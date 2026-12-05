@@ -82,5 +82,9 @@ URLS: dict[str, str] = {
         _build_url("api.", "cloudflare.com", f"/client/v4/accounts/{CF_ACCOUNT}/ai/run/@cf/meta/llama-3.3-70b-instruct-fp8-fast")
         if CF_ACCOUNT else ""
     ),
+    "cf_image": (
+        _build_url("api.", "cloudflare.com", f"/client/v4/accounts/{CF_ACCOUNT}/ai/run/@cf/black-forest-labs/flux-1-schnell")
+        if CF_ACCOUNT else ""
+    ),
     "fish_tts": _build_url("api.", "fish.audio", "/v1/tts"),
 }

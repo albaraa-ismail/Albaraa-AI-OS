@@ -48,11 +48,11 @@ MODE_ROUTING: dict[str, list[str]] = {
     "office": ["gemini", "groq", "cohere", "samba", "openrouter"],
 }
 
-GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.5-flash-lite")
+GEMINI_MODELS = ("gemini-3-flash-preview", "gemini-3.1-flash-lite-preview")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
-    "groq_fast": (URLS["groq_chat"], "llama-3.1-8b-instant"),
-    "groq": (URLS["groq_chat"], "llama-3.3-70b-versatile"),
+    "groq_fast": (URLS["groq_chat"], "openai/gpt-oss-20b"),
+    "groq": (URLS["groq_chat"], "openai/gpt-oss-120b"),
     "samba": (URLS["samba"], "Meta-Llama-3.3-70B-Instruct"),
     "openrouter": (URLS["openrouter"], "openrouter/free"),
 }

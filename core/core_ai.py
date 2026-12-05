@@ -39,24 +39,23 @@ GEM_KEY = next(iter(GEM_KEYS), "")
 _rotated = rotated_keys
 _ALERTED_KEYS: set[str] = set()
 
-# كاش محلي على القرص لتصفير استهلاك الحصص أثناء التجربة والتطوير
 DISK_CACHE_DIR = Path("cache")
 DISK_CACHE_DIR.mkdir(exist_ok=True)
 DISK_CACHE_FILE = DISK_CACHE_DIR / "dev_ai_cache.json"
 
-# توجيه ذكي يوفر Gemini للمهام العميقة ويعتمد على Groq/Samba للمهام السريعة
 MODE_ROUTING: dict[str, list[str]] = {
     "agent_fast": ["groq_fast", "samba", "cloudflare", "openrouter"],
     "fast": ["groq_fast", "samba", "cloudflare", "openrouter"],
-    "agent_deep": ["gemini", "groq", "samba", "cohere", "openrouter"],
-    "arabic": ["gemini", "cohere", "groq", "samba", "openrouter"],
+    "agent_deep": ["gemini_deep", "groq", "samba", "cohere", "openrouter"],
+    "arabic": ["gemini_deep", "cohere", "groq", "samba", "openrouter"],
     "general": ["groq", "gemini", "samba", "cohere", "openrouter"],
-    "reasoning": ["gemini", "groq", "samba", "cohere", "openrouter"],
-    "coding": ["gemini", "groq", "samba", "openrouter"],
-    "office": ["gemini", "groq", "samba", "cohere", "openrouter"],
+    "reasoning": ["gemini_deep", "groq", "samba", "cohere", "openrouter"],
+    "coding": ["gemini_deep", "groq", "samba", "openrouter"],
+    "office": ["gemini_deep", "groq", "samba", "cohere", "openrouter"],
 }
 
-GEMINI_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen")
+GEMINI_FAST_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
+GEMINI_DEEP_MODELS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
     "groq_fast": (URLS["groq_chat"], "openai/gpt-oss-20b"),
@@ -67,6 +66,7 @@ OPENAI_COMPAT: dict[str, tuple[str, str]] = {
 
 KEY_POOLS: dict[str, list[str]] = {
     "gemini": GEM_KEYS,
+    "gemini_deep": GEM_KEYS,
     "groq_fast": GROQ_KEYS,
     "groq": GROQ_KEYS,
     "samba": SAMBA_KEYS,
@@ -80,8 +80,6 @@ NO_BRANDING_RULE = (
     "2. في الأبحاث والتقارير، يُمنع تكرار اسم الباحث أو الجهة داخل الفقرات؛ يُذكر في الغلاف والمقدمة فقط، ويُستخدم أسلوب الغائب العلمي في بقية المتن.\n"
     "3. اكتب المحتوى مباشرة بأسلوب علمي رصين ومفصل دون مقدمات إنشائية أو عبارات افتراضية."
 )
-
-
 def _disk_cache_key(prompt: str, system: str, mode: str) -> str:
     raw = f"{mode}:{system}:{prompt}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
@@ -126,10 +124,11 @@ def _notify_key_depleted(tag: str, detail: str) -> None:
     if tag in _ALERTED_KEYS:
         return
     _ALERTED_KEYS.add(tag)
-    owner = os.environ.get("ADMIN_PHONE", ADMIN_PHONE or "966575475336")
+    owner = os.environ.get("ADMIN_PHONE", ADMIN_PHONE)
     if owner:
         msg = f"⚠️ *تنبيه نفاذ الرصيد:*\nالمفتاح `{tag}` انتهى رصيده أو توقف ({detail})، وتم التحويل للمفتاح الاحتياطي تلقائياً."
         send_msg(owner, msg)
+
 
 def get_green_instances() -> list[tuple[str, str]]:
     instances: list[tuple[str, str]] = []
@@ -149,8 +148,6 @@ def get_green_instances() -> list[tuple[str, str]]:
             instances.append((gid, gtok))
             seen_ids.add(gid)
     return instances
-
-
 def _build_green_url(base: str, gid: str, gtok: str, endpoint: str) -> str:
     clean_base = base.rstrip("/")
     if "waInstance" in clean_base:
@@ -217,6 +214,7 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
 
     return None
 
+
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     return [{"role": "system", "content": full_sys}, {"role": "user", "content": prompt}]
@@ -234,8 +232,6 @@ def _post(
     except Exception as exc:
         print(f"Conn Err [{tag}]: {exc}", flush=True)
         return None, 0
-
-
 def _ask_openai_compat(
     provider: str, key: str, prompt: str, system: str, temp: float, max_tokens: int
 ) -> tuple[Optional[str], int]:
@@ -244,7 +240,7 @@ def _ask_openai_compat(
     if provider == "openrouter":
         headers["HTTP-Referer"] = "https://onrender.com"
         headers["X-Title"] = "ResearchEngine"
-    payload = {"model": model, "messages": _messages(prompt, system), "temperature": temp, "max_tokens": min(max_tokens, 8192)}
+    payload = {"model": model, "messages": _messages(prompt, system), "temperature": temp, "max_tokens": min(max_tokens, 32768)}
     data, status = _post(url, payload, headers, provider)
     try:
         choices = (data or {}).get("choices") or []
@@ -257,15 +253,18 @@ def _ask_openai_compat(
     return None, status
 
 
-def _ask_gemini(key: str, prompt: str, system: str, temp: float, max_tokens: int) -> tuple[Optional[str], int]:
+def _ask_gemini(
+    key: str, prompt: str, system: str, temp: float, max_tokens: int, deep: bool = False
+) -> tuple[Optional[str], int]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     payload: dict[str, Any] = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": temp, "maxOutputTokens": max(max_tokens, 8192)},
         "systemInstruction": {"parts": [{"text": full_sys}]},
     }
+    models = GEMINI_DEEP_MODELS if deep else GEMINI_FAST_MODELS
     last_status = 0
-    for model in GEMINI_MODELS:
+    for model in models:
         data, status = _post(f"{URLS['gemini']}{model}:generateContent?key={key}", payload, tag=f"gemini:{model}")
         last_status = status
         try:
@@ -289,7 +288,7 @@ def _ask_cohere(key: str, prompt: str, system: str, temp: float, max_tokens: int
         "model": "command-a-03-2025",
         "messages": _messages(prompt, system),
         "temperature": temp,
-        "max_tokens": min(max_tokens, 4096),
+        "max_tokens": min(max_tokens, 8192),
     }
     data, status = _post(URLS["cohere"], payload, headers, "cohere")
     try:
@@ -318,7 +317,6 @@ def _ask_cloudflare(prompt: str, system: str, temp: float) -> Optional[str]:
         return resp.strip() if isinstance(resp, str) and resp.strip() else None
     except AttributeError:
         return None
-
 def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tokens: int) -> Optional[str]:
     if provider == "cloudflare":
         return _ask_cloudflare(prompt, system, temp)
@@ -331,8 +329,10 @@ def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tok
 
         if provider in OPENAI_COMPAT:
             res, status = _ask_openai_compat(provider, key, prompt, system, temp, max_tokens)
+        elif provider == "gemini_deep":
+            res, status = _ask_gemini(key, prompt, system, temp, max_tokens, deep=True)
         elif provider == "gemini":
-            res, status = _ask_gemini(key, prompt, system, temp, max_tokens)
+            res, status = _ask_gemini(key, prompt, system, temp, max_tokens, deep=False)
         elif provider == "cohere":
             res, status = _ask_cohere(key, prompt, system, temp, max_tokens)
         else:
@@ -388,6 +388,7 @@ def ai_ask(
 
     return "عذراً، جميع محركات الذكاء الاصطناعي مشغولة حالياً. يرجى المحاولة بعد قليل."
 
+
 def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "") -> Optional[str]:
     if not GEM_KEYS:
         return None
@@ -400,7 +401,7 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
         payload["systemInstruction"] = {"parts": [{"text": system}]}
 
     for key in _rotated(GEM_KEYS):
-        for model in GEMINI_MODELS:
+        for model in GEMINI_FAST_MODELS:
             data, status = _post(f"{URLS['gemini']}{model}:generateContent?key={key}", payload, tag=f"vision:{model}")
             try:
                 candidates = (data or {}).get("candidates") or []
@@ -415,10 +416,7 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
             if status in (429, 503):
                 time.sleep(1.0)
     return None
-
-
 def ai_generate_image(prompt: str) -> Optional[bytes]:
-    # منع الصور العشوائية في الأبحاث والتقارير لصالح الشعارات الحقيقية
     if any(k in prompt.lower() for k in ("بحث", "دراسة", "تقرير", "غلاف", "research", "report", "cover")):
         return None
 
@@ -429,10 +427,10 @@ def ai_generate_image(prompt: str) -> Optional[bytes]:
     )
     en_prompt = prompt if "عذراً، جميع محركات" in translated else translated
 
-    if CF_ACCOUNT and CF_TOKEN:
-        url = _url("api.", "cloudflare.com", f"/client/v4/accounts/{CF_ACCOUNT}/ai/run/@cf/black-forest-labs/flux-1-schnell")
+    cf_img_url = URLS.get("cf_image")
+    if cf_img_url and CF_TOKEN:
         try:
-            res = SESSION.post(url, headers={"Authorization": f"Bearer {CF_TOKEN}"}, json={"prompt": en_prompt}, timeout=35)
+            res = SESSION.post(cf_img_url, headers={"Authorization": f"Bearer {CF_TOKEN}"}, json={"prompt": en_prompt}, timeout=35)
             if res.status_code == 200 and res.content:
                 if "application/json" in res.headers.get("Content-Type", ""):
                     img_b64 = res.json().get("result", {}).get("image")
@@ -455,6 +453,7 @@ def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict
         return json.loads(cleaned)
     except Exception:
         return {"raw_response": raw, "parse_error": True}
+
 
 def check_providers_health() -> dict[str, bool]:
     return {
@@ -484,7 +483,7 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
             return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "gemini":
-            r = SESSION.get(f"{URLS['gemini']}gemini-2.5-flash?key={k}", timeout=8)
+            r = SESSION.get(f"{URLS['gemini']}gemini-3.5-flash-lite?key={k}", timeout=8)
             return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"✨ Gemini #{idx} (`{masked}`): ❌ ({r.status_code})"
 
         if provider == "groq":
@@ -540,4 +539,3 @@ def inspect_api_keys_report() -> str:
         return "\n".join(lines)
     except Exception as exc:
         return f"⚠️ حدث خطأ أثناء الفحص: {exc}"
-

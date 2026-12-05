@@ -73,22 +73,22 @@ def _scrape_url(url: str, max_chars: int = 6000) -> str:
     if not url or not url.startswith("http"):
         return ""
     try:
-        if trafilatura is not None:
-            downloaded = trafilatura.fetch_url(url)
-            if downloaded:
-                extracted = trafilatura.extract(downloaded, include_comments=False, include_tables=True)
-                if extracted and len(extracted.strip()) > 120:
-                    return extracted.strip()[:max_chars]
-
-        with httpx.Client(timeout=6.5, follow_redirects=True, headers=HEADERS) as client:
+        with httpx.Client(timeout=6.0, follow_redirects=True, headers=HEADERS) as client:
             res = client.get(url)
             if res.status_code != 200 or "text/html" not in res.headers.get("content-type", ""):
                 return ""
-            soup = BeautifulSoup(res.text, "lxml")
-            for tag in soup(["script", "style", "nav", "footer", "header", "aside"]):
-                tag.decompose()
-            text = " ".join(soup.get_text(" ", strip=True).split())
-            return text[:max_chars]
+            html_body = res.text
+
+        if trafilatura is not None:
+            extracted = trafilatura.extract(html_body, include_comments=False, include_tables=True)
+            if extracted and len(extracted.strip()) > 120:
+                return extracted.strip()[:max_chars]
+
+        soup = BeautifulSoup(html_body, "lxml")
+        for tag in soup(["script", "style", "nav", "footer", "header", "aside"]):
+            tag.decompose()
+        text = " ".join(soup.get_text(" ", strip=True).split())
+        return text[:max_chars]
     except Exception:
         return ""
 

@@ -545,7 +545,7 @@ def make_word(cid: str, msg: str) -> None:
                 f"عنوان البحث: {title}\nالتفاصيل: {msg}\nالقسم المطلوب: {sec_title}",
                 sys_p,
                 mode="office",
-                max_tokens=4096,
+                max_tokens=8192,
                 use_cache=False,
             )
             sections.append((sec_title, body, new_page))
@@ -620,7 +620,7 @@ def make_word(cid: str, msg: str) -> None:
         else:
             sys_p = f"اكتب محتوى المحور ({idx}: {h}) فقط في نقاط منظمة تبدأ بـ (▪) دون تكرار: {rolling_context[:500]}"
 
-        body = ai_ask(f"العنوان: {title}\nالمحور: {h}\nالتفاصيل: {msg}", sys_p, mode="office", max_tokens=4096)
+        body = ai_ask(f"العنوان: {title}\n المحور: {h}\n التفاصيل: {msg}", sys_p, mode="office", max_tokens=8192)
         sections.append((h, body, idx == 1))
         rolling_context += f" | {h}: {body[:150]}"
 

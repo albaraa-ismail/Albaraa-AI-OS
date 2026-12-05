@@ -41,7 +41,7 @@ def search_web(query: str, max_results: int = 4) -> list[dict[str, Any]]:
 
 
 def fetch_real_logos(prompt: str) -> list[bytes]:
-    """استخراج أسماء الجهات من الطلب وجلب شعاراتها الحقيقية من الويب."""
+    """استخراج أسماء الجهات وجلب شعاراتها الرسمية الحقيقية مع استبعاد أيقونات السوشيال ميديا."""
     res = ai_ask_json(
         "استخرج أسماء الجهات أو الجامعات أو الأكاديميات أو الشركات المذكورة في الطلب (بحد أقصى 2). "
         f'أرجع JSON بالشكل {{"entities": ["الجهة 1", "الجهة 2"]}} أو قائمة فارغة.\nالطلب: {prompt}',
@@ -49,23 +49,27 @@ def fetch_real_logos(prompt: str) -> list[bytes]:
     )
     entities = [str(x).strip() for x in res.get("entities", []) if isinstance(x, str) and x.strip()][:2]
     logos: list[bytes] = []
+    banned_domains = ("instagram", "twitter", "x.com", "facebook", "linkedin", "youtube", "tiktok", "snapchat")
+
     for name in entities:
         try:
+            query = f'"{name}" official logo transparent png -instagram -twitter -facebook'
             with DDGS() as ddgs:
-                imgs = list(ddgs.images(f"شعار {name} الرسمي png logo", max_results=4))
+                imgs = list(ddgs.images(query, max_results=6))
             for item in imgs:
-                u = item.get("image") or item.get("url")
-                if not u:
+                u = str(item.get("image") or item.get("url") or "")
+                if not u or any(b in u.lower() for b in banned_domains):
                     continue
                 r = requests.get(u, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
-                if r.status_code == 200 and len(r.content) > 2500:
+                if r.status_code == 200 and 3000 < len(r.content) < 2_000_000:
                     ct = r.headers.get("Content-Type", "").lower()
-                    if "image" in ct and "svg" not in ct:
+                    if ("png" in ct or "jpeg" in ct or "jpg" in ct or "webp" in ct) and "svg" not in ct:
                         logos.append(r.content)
                         break
         except Exception:
             continue
     return logos
+
 
 def build_unified_contract(topic: str, user_prompt: str) -> dict[str, Any]:
     """توليد مرجع بيانات وأرقام موحد قبل الكتابة لمنع تضارب الأرقام بين الفصول."""

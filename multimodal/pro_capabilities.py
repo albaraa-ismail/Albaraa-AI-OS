@@ -5,7 +5,6 @@ import uuid
 import base64
 import struct
 from typing import Any
-import requests
 import pendulum
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -14,39 +13,59 @@ from docx.oxml.ns import nsdecls
 from docx.shared import Pt as DocPt, RGBColor
 from hijridate import Gregorian
 
-from core.config import GREEN_BASE, GREEN_ID, GREEN_TOKEN
-from core.core_ai import ai_ask, ai_ask_json, sb
+from core.config import GREEN_BASE
+from core.core_ai import SESSION, ai_ask, get_green_instances, send_msg
 from core.event_bus import BUS
-from core.orchestrator import send_msg
+from core.failover_cache import FAILOVER
 from security.safe_guard import apply_saudi_governance
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
 def send_file(cid: str, file_path: str, filename: str, mime: str = DOCX_MIME, caption: str = "") -> bool:
-    if not (GREEN_ID and GREEN_TOKEN and cid and os.path.exists(file_path)):
+    instances = get_green_instances()
+    if not (instances and cid and os.path.exists(file_path)):
         return False
+
     chat_id = cid if "@" in cid else f"{cid}@c.us"
     base = GREEN_BASE.rstrip("/")
-    if "waInstance" in base:
-        url = f"{base}/sendFileByUpload/{GREEN_TOKEN}"
-    else:
-        url = f"{base}/waInstance{GREEN_ID}/sendFileByUpload/{GREEN_TOKEN}"
-    try:
-        with open(file_path, "rb") as f:
-            res = requests.post(
-                url,
-                data={"chatId": chat_id, "fileName": filename, "caption": caption},
-                files={"file": (filename, f, mime)},
-                timeout=35,
-            )
-        if res.status_code == 200:
-            return True
-        print(f"WA File Err [{res.status_code}]: {res.text[:120]}", flush=True)
-        return False
-    except Exception as exc:
-        print(f"WA File Err: {exc}", flush=True)
-        return False
+
+    for gid, gtok in instances:
+        tag = f"GreenFile:{gid[-4:]}"
+        if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(tag):
+            continue
+
+        if "waInstance" in base:
+            root = base.split("/waInstance")[0]
+            url = f"{root}/waInstance{gid}/sendFileByUpload/{gtok}"
+        else:
+            url = f"{base}/waInstance{gid}/sendFileByUpload/{gtok}"
+
+        try:
+            with open(file_path, "rb") as f:
+                res = SESSION.post(
+                    url,
+                    data={"chatId": chat_id, "fileName": filename, "caption": caption},
+                    files={"file": (filename, f, mime)},
+                    timeout=35,
+                )
+            if res.status_code == 200:
+                if hasattr(FAILOVER, "record_success"):
+                    FAILOVER.record_success(tag)
+                return True
+
+            print(f"WA File Err [{gid[-4:]}] [{res.status_code}]: {res.text[:120]}", flush=True)
+            if res.status_code in (466, 401, 403, 429):
+                if hasattr(FAILOVER, "record_failure"):
+                    FAILOVER.record_failure(tag)
+                continue
+        except Exception as exc:
+            print(f"WA File Err [{gid[-4:]}]: {exc}", flush=True)
+            if hasattr(FAILOVER, "record_failure"):
+                FAILOVER.record_failure(tag)
+            continue
+
+    return False
 
 
 def _dates() -> str:
@@ -76,7 +95,6 @@ def _export_styled_doc(cid: str, title: str, body: str, domain_tag: str, file_pr
     doc.core_properties.last_modified_by = ""
     doc.styles["Normal"].font.name = "Arial"
     doc.styles["Normal"].font.size = DocPt(12.5)
-
     tbl = doc.add_table(rows=1, cols=1)
     cell = tbl.cell(0, 0)
     cell._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="0B192C"/>'))
@@ -210,7 +228,6 @@ def run_pro_capability(cid: str, task: str, category: str = "general") -> None:
 
     _export_styled_doc(cid, spec["title"], res, spec["domain"], spec["prefix"])
     BUS.publish(spec["event"], {"cid": cid})
-
 
 def _ar_pdf_text(text: str) -> str:
     import arabic_reshaper

@@ -52,6 +52,11 @@ def fetch_real_logos(prompt: str) -> list[bytes]:
     banned_domains = ("instagram", "twitter", "x.com", "facebook", "linkedin", "youtube", "tiktok", "snapchat")
 
     for name in entities:
+        wm = fetch_wikimedia_logo(name)
+        if wm:
+            logos.append(wm)
+            continue
+
         try:
             query = f'"{name}" official logo transparent png -instagram -twitter -facebook'
             with DDGS() as ddgs:

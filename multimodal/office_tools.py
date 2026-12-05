@@ -551,9 +551,9 @@ def make_word(cid: str, msg: str) -> None:
             sections.append((sec_title, body, new_page))
             rolling_ctx += f" | {sec_title}: {body[:120]}"
 
-        chart_d = {
-            "title": f"مؤشرات قياس الأداء ونسبة التحسن — {title}",
-            "labels": [str(m.get("label", "")) for m in metrics_list],
+            chart_d = {
+            "title": "مؤشرات الأداء ونسبة التحسن (%)",
+            "labels": [str(m.get("label", ""))[:22] for m in metrics_list],
             "values": [float(m.get("improvement_pct", 0)) for m in metrics_list],
         }
         unified_table = [["مؤشر الأداء", "الوضع السابق", "الوضع الحالي", "نسبة التحسن"]] + [

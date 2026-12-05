@@ -317,11 +317,7 @@ def _build_word_doc(
             if meta.get("due_date"):
                 _add(doc, f"التاريخ المعتمد: {meta['due_date']}", 13, False, (71, 85, 105), 2, 6, align=WD_ALIGN_PARAGRAPH.CENTER)
 
-        cover = _fetch_visual(title, f"/tmp/cov_{uuid.uuid4().hex[:6]}.jpg")
-        if cover:
-            p_img = doc.add_paragraph()
-            p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            p_img.add_run().add_picture(cover, width=Inches(5.0))
+        
 
         _add(doc, f"تاريخ الإصدار: {today_dates()}", 12, False, (100, 116, 139), 10, 2, align=WD_ALIGN_PARAGRAPH.CENTER)
         doc.add_page_break()
@@ -508,6 +504,26 @@ def make_word(cid: str, msg: str) -> None:
             ("رابعاً: الملاحق (نموذج التقييم والجداول التحليلية)", True, "صمم بطاقة تقييم تقني وعلمي متكاملة مكونة من 15 معياراً مقسمة على 3 محاور بمقياس ليكرت الخماسي لقياس كفاءة الأتمتة وجودة المخرجات وسهولة الاستخدام."),
         ]
 
+        from multimodal.quality_engine import build_unified_contract
+
+        contract = build_unified_contract(title, msg)
+        metrics_list = contract.get("metrics", [])
+        metrics_summary = "\n".join(
+            [f"- {m['label']}: قبل ({m['before']}) -> بعد ({m['after']}) | نسبة التحسن: {m['improvement_pct']}%" for m in metrics_list]
+        )
+
+        repo_context = ""
+        if any(k in low_msg for k in ("albaraa", "البراء", "منظومة", "النظام")):
+            repo_context = (
+                "\nالبنية المعمارية الحقيقية للمنظومة (التزم بها حرفياً ولا تخترع تقنيات غير موجودة):\n"
+                "- النواة والتنسيق (core/): المنسق المركزي، ناقل الأحداث، وإدارة التبديل التلقائي وتدوير المفاتيح.\n"
+                "- الأمن السيبراني (security/): درع منع الحقن النصي، قبو الأسرار، وسجل التدقيق.\n"
+                "- المعالجة متعددة الوسائط (multimodal/): تطبيع اللهجة السعودية، الرؤية الحاسوبية، ومحرك التقارير الذكية.\n"
+                "- الذكاء والذاكرة (intelligence/): كشف الشذوذ، التوجيه بالتعلم المعزز، والذاكرة الدلالية الهجينة.\n"
+                "- القنوات والروبوتية (channels/): خادم واتساب والويب، وجسر التحكم بالروبوتات.\n"
+                "- الرصد والتقييم (telemetry/): الرصد اللحظي ومختبر المقارنات المعيارية.\n"
+            )
+
         sections = []
         rolling_ctx = ""
         for idx, (sec_title, new_page, instruction) in enumerate(plan, 1):
@@ -517,10 +533,12 @@ def make_word(cid: str, msg: str) -> None:
             sys_p = (
                 f"أنت بروفيسور وباحث أكاديمي. تكتب الآن القسم ({sec_title}) من الدراسة العلمية.\n"
                 f"المتطلب: {instruction}\n"
+                f"مرجع الأرقام الموحد (يجب الالتزام بهذه الأرقام حرفياً في كل الفصول دون تغيير):\n{metrics_summary}\n"
+                f"{repo_context}\n"
                 "قواعد إلزامية:\n"
                 "- اكتب بأسلوب أكاديمي عربي رصين ومفصل جداً (فقرات متماسكة وعناوين فرعية).\n"
-                "- يُمنع منعاً باتاً الاعتذار أو رفض الكتابة؛ هذا محتوى علمي نظري وتقني بحث.\n"
-                "- يُمنع إعادة صفحة الغلاف أو تكرار ما ورد في الأقسام السابقة.\n"
+                "- يُمنع تكرار اسم الباحث الكامل داخل الفقرات؛ يُذكر في الغلاف والإهداء فقط.\n"
+                "- يُمنع اختراع مراجع افتراضية أو سنوات مستقبلية أو الاعتذار عن الكتابة.\n"
                 f"- سياق الأقسام السابقة: {rolling_ctx[-600:]}"
             )
             body = ai_ask(
@@ -530,23 +548,19 @@ def make_word(cid: str, msg: str) -> None:
                 max_tokens=4096,
                 use_cache=False,
             )
-            if not body or "أعتذر" in body or "لا يمكنني" in body:
-                body = ai_ask(
-                    f"اكتب شرحاً علمياً وتقنياً مفصلاً حول: {sec_title} في سياق موضوع: {title}. المتطلب: {instruction}",
-                    "أنت أكاديمي متخصص في علوم الحاسب والذكاء الاصطناعي. اكتب المحتوى الأكاديمي مباشرة دون مقدمات.",
-                    mode="general",
-                    max_tokens=4096,
-                    use_cache=False,
-                )
             sections.append((sec_title, body, new_page))
             rolling_ctx += f" | {sec_title}: {body[:120]}"
 
-        vis_prompt = (
-            f"بناءً على البحث بعنوان ({title})، أنشئ بيانات مقارنة لنسبة تقليص الوقت وتحسن الأداء في المهام الرئيسية.\n"
-            'أرجع JSON فقط: {"chart_title": "نسبة تقليص زمن إنجاز المهام عبر المنظومة %", "labels": ["إعداد التقارير", "العروض التقديمية", "تحليل البيانات", "البحث الأكاديمي"], "values":, "table": [["نوع المهمة", "الطريقة التقليدية", "عبر المنظومة", "نسبة التحسن"], ["إعداد التقارير", "120 دقيقة", "18 دقيقة", "85%"], ["العروض التقديمية", "90 دقيقة", "12 دقيقة", "86.6%"], ["تحليل البيانات", "150 دقيقة", "25 دقيقة", "83.3%"], ["البحث الأكاديمي", "180 دقيقة", "22 دقيقة", "87.7%"]]}'
-        )
-        vis = ai_ask_json(vis_prompt, "محلل إحصائي أكاديمي.", mode="office") or {}
-        chart_d = {"title": vis.get("chart_title", title), "labels": vis.get("labels", []), "values": vis.get("values", [])}
+        chart_d = {
+            "title": f"مؤشرات قياس الأداء ونسبة التحسن — {title}",
+            "labels": [str(m.get("label", "")) for m in metrics_list],
+            "values": [float(m.get("improvement_pct", 0)) for m in metrics_list],
+        }
+        unified_table = [["مؤشر الأداء", "الوضع السابق", "الوضع الحالي", "نسبة التحسن"]] + [
+            [str(m.get("label", "")), str(m.get("before", "")), str(m.get("after", "")), f"{m.get('improvement_pct', 0)}%"]
+            for m in metrics_list
+        ]
+
 
         _build_word_doc(
             cid,
@@ -558,7 +572,7 @@ def make_word(cid: str, msg: str) -> None:
             "office.deep_research_exported",
             with_cover=True,
             chart_data=chart_d,
-            table_rows=vis.get("table"),
+            table_rows=unified_table,
             logos=logos,
             meta_info=meta_info,
             body_font_size=14.0,

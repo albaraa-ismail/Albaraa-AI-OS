@@ -554,7 +554,7 @@ def make_word(cid: str, msg: str) -> None:
             chart_d = {
             "title": "مؤشرات الأداء ونسبة التحسن (%)",
             "labels": [str(m.get("label", ""))[:22] for m in metrics_list],
-            "values": [float(m.get("improvement_pct", 0)) for m in metrics_list],
+            "values": [float(re.sub(r"[^\d.]", "", str(m.get("improvement_pct", 0))) or 0) for m in metrics_list],
         }
         unified_table = [["مؤشر الأداء", "الوضع السابق", "الوضع الحالي", "نسبة التحسن"]] + [
             [str(m.get("label", "")), str(m.get("before", "")), str(m.get("after", "")), f"{m.get('improvement_pct', 0)}%"]

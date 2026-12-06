@@ -32,7 +32,7 @@ from core.failover_cache import FAILOVER, SMART_CACHE
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; AlbaraaTechCopilot/3.0)"})
-DEFAULT_TIMEOUT = 110
+DEFAULT_TIMEOUT = 30
 
 GEMINI_BASE_URL = URLS["gemini"]
 GEM_KEY = next(iter(GEM_KEYS), "")
@@ -51,7 +51,7 @@ MODE_ROUTING: dict[str, list[str]] = {
     "general": ["groq", "gemini", "samba", "cohere", "openrouter"],
     "reasoning": ["gemini_deep", "groq", "samba", "cohere", "openrouter"],
     "coding": ["gemini_deep", "groq", "samba", "openrouter"],
-    "office": ["gemini_deep", "groq", "samba", "cohere", "openrouter"],
+    "office": ["groq", "gemini_deep", "samba", "cohere", "openrouter"],
 }
 
 GEMINI_FAST_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")

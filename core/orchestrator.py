@@ -181,12 +181,20 @@ class ChiefOrchestrator:
             normalized = normalize_arabic_dialect(masked_msg)
             low_norm = normalized.lower()
 
-            if notify_whatsapp and any(k in low_norm for k in ("لوحة تحكم", "لوحة بيانات", "لوحه تحكم", "داشبورد", "dashboard")):
-                make_live_powerbi(cid, normalized)
-                elapsed = time.time() - t0
-                log_kpi(session["role"], "orchestrator:live_dashboard", elapsed, "dashboard")
-                MONITOR.record_end("chief_orchestrator", elapsed, success=True)
-                return "✅ تم إنشاء لوحة التحكم التفاعلية الحية وإرسال رابطها."
+            if notify_whatsapp:
+                raw_norm = PII_MASKER.unmask(normalized, pii_map)
+                if any(k in low_norm for k in ("لوحة تحكم", "لوحة بيانات", "لوحه تحكم", "داشبورد", "dashboard")):
+                    make_live_powerbi(cid, raw_norm)
+                    elapsed = time.time() - t0
+                    log_kpi(session["role"], "orchestrator:live_dashboard", elapsed, "dashboard")
+                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
+                    return "✅ تم إنشاء لوحة التحكم التفاعلية الحية وإرسال رابطها."
+                if any(k in low_norm for k in ("ملف وورد", "وثيقة وورد", "word", "بحث تدريب", "بحث بديل")):
+                    make_word(cid, raw_norm)
+                    elapsed = time.time() - t0
+                    log_kpi(session["role"], "orchestrator:word_doc", elapsed, "word")
+                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
+                    return "✅ تم إنشاء مستند Word وإرساله بنجاح."
 
             ml_pred = INTENT_CLASSIFIER.predict(normalized)
             intent = ml_pred.get("intent", "general")

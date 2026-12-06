@@ -520,9 +520,17 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
             send_msg(cid, "⚠️ تعذر فهم الرسالة الصوتية، يرجى إعادة الإرسال.")
         return
 
-    send_msg(cid, "👁️ جاري قراءة وتحليل المرفق بدقة واستخراج كافة المتطلبات...")
-    analysis = read_media_from_url(dl_url, mime, caption)
     low_cap = caption.lower()
+    if mime.startswith("image/") and low_cap.startswith(("احفظ شعار", "حفظ شعار")):
+        import requests as _req
+        logo_name = caption.split("شعار", 1)[-1].strip() or "شعار_رسمي"
+        img_raw = _req.get(dl_url, timeout=15).content
+        b64_img = base64.b64encode(img_raw).decode("utf-8")
+        sb("POST", "self_learning_logs", {"user_role": f"logo:{logo_name}", "lesson_learned": b64_img, "is_active": True})
+        send_msg(cid, f"✅ تم حفظ الشعار باسم: *{logo_name}* في مكتبة الشعارات الدائمة.")
+        return
+    send_msg(cid, "👁 جاري قراءة وتحليل المرفق بدقة واستخراج كافة المتطلبات...")
+    analysis = read_media_from_url(dl_url, mime, caption)
 
     if caption and (any(k in low_cap for k in PROJECT_REQ_TRIGGERS) or any(k in low_cap for k in EXPORT_KEYWORDS)):
         full_brief = (

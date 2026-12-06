@@ -63,19 +63,33 @@ def _is_valid_logo_image(img: Image.Image, title: str, url: str, entity_name: st
 
 
 def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -> str | None:
-    """
-    تبحث ديناميكياً في الإنترنت عن الشعار الرسمي لأي جهة تُذكر في الطلب
-    وتحفظه بصيغة PNG بخلفية شفافة مع التحقق الصارم من هويته.
-    """
+    """تجلب الشعار من مكتبة الشعارات المحفوظة في Supabase أولاً، ثم من الإنترنت."""
     if not entity_name or not entity_name.strip():
         return None
-
     os.makedirs(save_dir, exist_ok=True)
     safe_name = "".join(c if c.isalnum() else "_" for c in entity_name.strip())
     output_path = os.path.join(save_dir, f"{safe_name}_v2.png")
-
     if os.path.exists(output_path):
         return output_path
+    try:
+        import base64
+        from core.core_ai import sb
+        saved_logos = sb("GET", "self_learning_logs", q="?user_role=like.logo:*&is_active=eq.true&order=id.desc") or []
+        ent_low = entity_name.lower()
+        for item in saved_logos:
+            if not isinstance(item, dict):
+                continue
+            saved_key = item.get("user_role", "").replace("logo:", "").strip().lower()
+            if saved_key and (saved_key in ent_low or any(w in ent_low for w in saved_key.split() if len(w) > 3)):
+                raw_bytes = base64.b64decode(item.get("lesson_learned", ""))
+                img = Image.open(BytesIO(raw_bytes))
+                if img.mode != "RGBA":
+                    img = _make_transparent_bg(img)
+                img.save(output_path, format="PNG")
+                return output_path
+    except Exception:
+        pass
+
 
     ua = UserAgent()
     headers = {"User-Agent": ua.random}

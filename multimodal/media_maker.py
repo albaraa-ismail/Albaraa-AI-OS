@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import os
 import re
 import uuid
@@ -11,7 +12,7 @@ from fake_useragent import UserAgent
 from PIL import Image, ImageDraw, ImageFont
 
 from core.config import FISH_KEY, MY_VOICE_ID, URLS
-from core.core_ai import SESSION, ai_ask
+from core.core_ai import SESSION, ai_ask, sb
 from multimodal.office_tools import make_pptx
 from multimodal.pro_capabilities import send_file
 
@@ -27,17 +28,24 @@ def _cleanup_file(path: str) -> None:
             pass
 
 
+def _norm_ar(text: str) -> str:
+    """تطبيع النص العربي لتسهيل مطابقة أسماء الجهات وفروعها في مكتبة الشعارات."""
+    s = re.sub(r"[أإآ]", "ا", str(text or "").lower().strip())
+    s = re.sub(r"\b(?:ال|لل|بال|وال)", "", s)
+    return re.sub(r"[^\w\s]", " ", s).strip()
+
+
 def _make_transparent_bg(img: Image.Image, tolerance: int = 240) -> Image.Image:
     """
     تحويل الخلفية البيضاء في الشعارات إلى خلفية شفافة تلقائياً
     لتندمج باحترافية في أغلفة Word وشرائح PowerPoint.
     """
-    img = img.convert("RGBA")
-    data = np.array(img)
-    r, g, b, a = data.T
+    rgba = img.convert("RGBA")
+    data = np.array(rgba)
+    r, g, b, _ = data.T
     white_areas = (r > tolerance) & (g > tolerance) & (b > tolerance)
-    data[..., :-1][white_areas.T] = (255, 255, 255)
-    data[..., -1][white_areas.T] = 0
+    data[..., :3][white_areas.T] = (255, 255, 255)
+    data[..., 3][white_areas.T] = 0
     return Image.fromarray(data)
 
 
@@ -63,7 +71,7 @@ def _is_valid_logo_image(img: Image.Image, title: str, url: str, entity_name: st
 
 
 def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -> str | None:
-    """تجلب الشعار من مكتبة الشعارات المحفوظة في Supabase أولاً، ثم من الإنترنت."""
+    """تجلب الشعار من مكتبة الشعارات المحفوظة في Supabase أولاً، ثم Wikimedia، ثم الويب."""
     if not entity_name or not entity_name.strip():
         return None
     os.makedirs(save_dir, exist_ok=True)
@@ -71,16 +79,36 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
     output_path = os.path.join(save_dir, f"{safe_name}_v2.png")
     if os.path.exists(output_path):
         return output_path
+
+    # 1. البحث الذكي في مكتبة الشعارات الدائمة (Supabase) مع دعم الفروع والمرادفات
     try:
-        import base64
-        from core.core_ai import sb
         saved_logos = sb("GET", "self_learning_logs", q="?user_role=like.logo:*&is_active=eq.true&order=id.desc") or []
-        ent_low = entity_name.lower()
+        aliases = {
+            "تدريب اهلي": "تدريب تقني",
+            "tvtc": "تدريب تقني",
+            "technical and vocational": "تدريب تقني",
+            "academy of learning": "اكاديمية تعلم",
+        }
+        norm_ent = _norm_ar(entity_name)
+        for alias, target in aliases.items():
+            if alias in norm_ent:
+                norm_ent += f" {target}"
+
+        stop_words = {"مؤسسة", "عامة", "ادارة", "بالرياض", "بجدة", "وزارة", "هيئة", "جمعية"}
+        ent_words = {w for w in norm_ent.split() if len(w) > 3 and w not in stop_words}
+
         for item in saved_logos:
             if not isinstance(item, dict):
                 continue
-            saved_key = item.get("user_role", "").replace("logo:", "").strip().lower()
-            if saved_key and (saved_key in ent_low or any(w in ent_low for w in saved_key.split() if len(w) > 3)):
+            raw_key = item.get("user_role", "").replace("logo:", "").strip()
+            norm_key = _norm_ar(raw_key)
+            key_words = {w for w in norm_key.split() if len(w) > 3 and w not in stop_words}
+
+            if norm_key and (
+                norm_key in norm_ent
+                or norm_ent in norm_key
+                or (ent_words and key_words and len(ent_words & key_words) >= 1)
+            ):
                 raw_bytes = base64.b64decode(item.get("lesson_learned", ""))
                 img = Image.open(BytesIO(raw_bytes))
                 if img.mode != "RGBA":
@@ -90,19 +118,32 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
     except Exception:
         pass
 
+    # 2. البديل الرسمي الموثوق: Wikimedia Commons
+    try:
+        from multimodal.quality_engine import fetch_wikimedia_logo
 
+        wm_bytes = fetch_wikimedia_logo(entity_name)
+        if wm_bytes:
+            img = Image.open(BytesIO(wm_bytes))
+            if img.mode != "RGBA":
+                img = _make_transparent_bg(img)
+            img.save(output_path, format="PNG")
+            return output_path
+    except Exception:
+        pass
+
+    # 3. البديل الأخير: البحث الخارجي السريع
     ua = UserAgent()
     headers = {"User-Agent": ua.random}
-
     queries = [
-        f'"{entity_name}" official logo png',
-        f'شعار "{entity_name}" الرسمي png',
+        f"{entity_name} logo png",
+        f"شعار {entity_name} png",
     ]
 
     for query in queries:
         try:
             with DDGS() as ddgs:
-                results = list(ddgs.images(query=query, max_results=8))
+                results = list(ddgs.images(query=query, max_results=6))
 
             for item in results:
                 img_url = item.get("image") or ""
@@ -110,7 +151,7 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
                 if not img_url or img_url.lower().endswith(".svg"):
                     continue
                 try:
-                    resp = SESSION.get(img_url, headers=headers, timeout=8)
+                    resp = SESSION.get(img_url, headers=headers, timeout=6)
                     if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
                         img = Image.open(BytesIO(resp.content))
                         if _is_valid_logo_image(img, img_title, img_url, entity_name):
@@ -125,8 +166,6 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
             continue
 
     return None
-
-
 def fetch_topic_illustration(topic: str, save_dir: str = "/tmp/albaraa_visuals") -> str | None:
     """
     تجلب صورة توضيحية تقنية حقيقية عالية الجودة تناسب موضوع الشريحة أو البحث.
@@ -140,23 +179,24 @@ def fetch_topic_illustration(topic: str, save_dir: str = "/tmp/albaraa_visuals")
 
     if os.path.exists(output_path):
         return output_path
+
     ua = UserAgent()
     headers = {"User-Agent": ua.random}
-    query = f"{topic} technology architecture diagram infographic"
+    query = f"{topic} technology architecture diagram"
 
     try:
         with DDGS() as ddgs:
-            results = list(ddgs.images(query=query, max_results=5, size="Large"))
+            results = list(ddgs.images(query=query, max_results=5))
 
         for item in results:
             img_url = item.get("image")
-            if not img_url:
+            if not img_url or img_url.lower().endswith(".svg"):
                 continue
             try:
-                resp = SESSION.get(img_url, headers=headers, timeout=8)
+                resp = SESSION.get(img_url, headers=headers, timeout=6)
                 if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
                     img = Image.open(BytesIO(resp.content)).convert("RGB")
-                    if img.width >= 600 and img.height >= 350:
+                    if img.width >= 500 and img.height >= 300:
                         img.save(output_path, format="JPEG", quality=90)
                         return output_path
             except Exception:
@@ -173,7 +213,7 @@ async def _edge_tts_saudi(text: str, out_mp3: str, female: bool = False) -> None
     await comm.save(out_mp3)
 
 
-def _run_async_safe(coro) -> None:
+def _run_async_safe(coro: Any) -> None:
     loop = asyncio.new_event_loop()
     try:
         loop.run_until_complete(coro)
@@ -204,7 +244,7 @@ def make_voice_note(cid: str, msg: str) -> None:
     if not clean:
         return
     if len(clean) > 500:
-        clean = ai_ask(clean, "لخص النص التالي في 3 جمل عربية فصيحة مناسبة للإلقاء الصوتي الواضح:", mode="arabic")
+        clean = ai_ask(clean, "لخص النص التالي في 3 جمل عربية فصيحة مناسبة للإلقاء الصوتي الواضح:", mode="arabic").strip() or clean[:450]
 
     out_mp3 = f"/tmp/voice_{uuid.uuid4().hex[:8]}.mp3"
     try:
@@ -215,17 +255,23 @@ def make_voice_note(cid: str, msg: str) -> None:
 
 
 def make_sticker(cid: str, text_or_topic: str) -> None:
-    import arabic_reshaper
-    from bidi.algorithm import get_display
-
     clean_txt = STICKER_TRIGGER_RE.sub("", text_or_topic.strip()).strip()[:30] or "تم الإنجاز"
-    reshaped = get_display(arabic_reshaper.reshape(clean_txt))
+    if re.search(r"[\u0600-\u06FF]", clean_txt):
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+
+        reshaped = get_display(arabic_reshaper.reshape(clean_txt), base_dir="R")
+    else:
+        reshaped = clean_txt
 
     img = Image.new("RGBA", (512, 512), (11, 25, 44, 245))
     draw = ImageDraw.Draw(img)
     draw.rounded_rectangle([20, 20, 492, 492], radius=60, outline=(255, 209, 102, 255), width=8)
     font = None
-    for fp in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"):
+    for fp in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ):
         if os.path.exists(fp):
             font = ImageFont.truetype(fp, 44)
             break

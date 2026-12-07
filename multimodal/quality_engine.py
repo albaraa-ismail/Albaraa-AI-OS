@@ -1,3 +1,4 @@
+import gc
 import io
 import json
 import os
@@ -21,15 +22,21 @@ from docx.shared import Inches, Pt, RGBColor
 
 from core.core_ai import ai_ask, ai_ask_json
 
-OUTPUT_DIR = Path("outputs")
-OUTPUT_DIR.mkdir(exist_ok=True)
+OUTPUT_DIR = Path("/tmp/outputs")
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def ar_text(text: str) -> str:
     """تشكيل وعكس النص العربي ليظهر متصلاً وصحيحاً في الرسوم البيانية."""
-    if not text:
+    s = str(text or "").strip()
+    if not s:
         return ""
-    return get_display(arabic_reshaper.reshape(str(text)))
+    if not re.search(r"[\u0600-\u06FF]", s):
+        return s
+    try:
+        return get_display(arabic_reshaper.reshape(s), base_dir="R")
+    except Exception:
+        return s
 
 
 def search_web(query: str, max_results: int = 4) -> list[dict[str, Any]]:
@@ -41,35 +48,61 @@ def search_web(query: str, max_results: int = 4) -> list[dict[str, Any]]:
 
 
 def fetch_real_logos(prompt: str) -> list[bytes]:
-    """استخراج أسماء الجهات وجلب شعاراتها الرسمية الحقيقية مع استبعاد أيقونات السوشيال ميديا."""
-    res = ai_ask_json(
-        "استخرج أسماء الجهات أو الجامعات أو الأكاديميات أو الشركات المذكورة في الطلب (بحد أقصى 2). "
-        f'أرجع JSON بالشكل {{"entities": ["الجهة 1", "الجهة 2"]}} أو قائمة فارغة.\nالطلب: {prompt}',
-        mode="agent_fast",
+    """جلب الشعارات الرسمية من مكتبة Supabase أولاً ثم Wikimedia والويب مع استبعاد أيقونات التواصل."""
+    res = (
+        ai_ask_json(
+            "استخرج أسماء الجهات الرسمية أو الجامعات أو الأكاديميات المذكورة في الطلب (بحد أقصى 3، الاسم العربي الصافي للجهة الرئيسية فقط). "
+            f'أرجع JSON بالشكل {{"entities": ["الجهة 1", "الجهة 2"]}} أو قائمة فارغة.\nالطلب: {prompt}',
+            mode="fast",
+        )
+        or {}
     )
-    entities = [str(x).strip() for x in res.get("entities", []) if isinstance(x, str) and x.strip()][:2]
+    entities = [str(x).strip() for x in res.get("entities", []) if isinstance(x, str) and x.strip()][:3]
     logos: list[bytes] = []
+    seen_hashes: set[int] = set()
     banned_domains = ("instagram", "twitter", "x.com", "facebook", "linkedin", "youtube", "tiktok", "snapchat")
 
     for name in entities:
+        # 1. الفحص الأول: مكتبة الشعارات المحفوظة في Supabase
+        try:
+            from multimodal.media_maker import fetch_dynamic_logo
+
+            saved_path = fetch_dynamic_logo(name)
+            if saved_path and os.path.exists(saved_path):
+                with open(saved_path, "rb") as f:
+                    data = f.read()
+                h = hash(data)
+                if data and h not in seen_hashes:
+                    seen_hashes.add(h)
+                    logos.append(data)
+                    continue
+        except Exception:
+            pass
+
+        # 2. الفحص الثاني: Wikimedia الرسمي
         wm = fetch_wikimedia_logo(name)
-        if wm:
+        if wm and hash(wm) not in seen_hashes:
+            seen_hashes.add(hash(wm))
             logos.append(wm)
             continue
 
+        # 3. الفحص الثالث: البحث الخارجي السريع
         try:
             query = f'"{name}" official logo transparent png -instagram -twitter -facebook'
             with DDGS() as ddgs:
-                imgs = list(ddgs.images(query, max_results=6))
+                imgs = list(ddgs.images(query, max_results=5))
             for item in imgs:
                 u = str(item.get("image") or item.get("url") or "")
                 if not u or any(b in u.lower() for b in banned_domains):
                     continue
-                r = requests.get(u, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+                r = requests.get(u, timeout=6, headers={"User-Agent": "Mozilla/5.0"})
                 if r.status_code == 200 and 3000 < len(r.content) < 2_000_000:
                     ct = r.headers.get("Content-Type", "").lower()
                     if ("png" in ct or "jpeg" in ct or "jpg" in ct or "webp" in ct) and "svg" not in ct:
-                        logos.append(r.content)
+                        h = hash(r.content)
+                        if h not in seen_hashes:
+                            seen_hashes.add(h)
+                            logos.append(r.content)
                         break
         except Exception:
             continue
@@ -94,7 +127,7 @@ def build_unified_contract(topic: str, user_prompt: str) -> dict[str, Any]:
         "{'label': 'اسم المؤشر', 'before': رقم_قبل, 'after': رقم_بعد, 'improvement_pct': نسبة_التحسن}.\n"
         "4. 'references': قائمة بالمراجع الحقيقية الموثقة فقط (يُمنع اختراع مراجع افتراضية أو سنوات مستقبلية)."
     )
-    contract = ai_ask_json(prompt, mode="agent_deep")
+    contract = ai_ask_json(prompt, mode="office") or {}
     if not isinstance(contract.get("metrics"), list) or not contract["metrics"]:
         contract["metrics"] = [
             {"label": "سرعة الإنجاز", "before": 100, "after": 15, "improvement_pct": 85.0},
@@ -109,36 +142,68 @@ def render_arabic_chart(title: str, metrics: list[dict[str, Any]], filename: str
     plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "Tahoma"]
     plt.rcParams["axes.unicode_minus"] = False
 
-    labels = [ar_text(m.get("label", "")) for m in metrics]
-    values = [float(m.get("improvement_pct", 0)) for m in metrics]
+    labels = [ar_text(str(m.get("label", ""))) for m in metrics if isinstance(m, dict)]
+    values: list[float] = []
+    for m in metrics:
+        if isinstance(m, dict):
+            try:
+                values.append(float(re.sub(r"[^\d.]", "", str(m.get("improvement_pct", 0))) or 0))
+            except ValueError:
+                values.append(0.0)
+
+    if not labels or not values:
+        return ""
+
     colors = ["#1E3A8A", "#0369A1", "#0D9488", "#2563EB", "#D97706"]
+    fig, ax = plt.subplots(figsize=(8.8, 4.6), dpi=240)
+    try:
+        bars = ax.bar(labels, values, color=[colors[i % len(colors)] for i in range(len(labels))], width=0.48, zorder=3)
 
-    fig, ax = plt.subplots(figsize=(8.8, 4.6), dpi=300)
-    bars = ax.bar(labels, values, color=[colors[i % len(colors)] for i in range(len(labels))], width=0.48, zorder=3)
+        ax.set_title(ar_text(title), fontsize=13, fontweight="bold", pad=14, color="#0F172A")
+        ax.set_ylabel(ar_text("نسبة التحسن (%)"), fontsize=11, color="#334155")
+        max_v = max(values) if values else 100
+        ax.set_ylim(0, (max_v * 1.2) if max_v > 0 else 100)
+        ax.grid(axis="y", linestyle="--", alpha=0.4, zorder=0)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
 
-    ax.set_title(ar_text(title), fontsize=13, fontweight="bold", pad=14, color="#0F172A")
-    ax.set_ylabel(ar_text("نسبة التحسن (%)"), fontsize=11, color="#334155")
-    ax.set_ylim(0, max(values) * 1.2 if values else 100)
-    ax.grid(axis="y", linestyle="--", alpha=0.4, zorder=0)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
+        for bar in bars:
+            h = bar.get_height()
+            ax.annotate(
+                f"{h:.1f}%",
+                xy=(bar.get_x() + bar.get_width() / 2, h),
+                xytext=(0, 4),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=10,
+                fontweight="bold",
+            )
 
-    for bar in bars:
-        h = bar.get_height()
-        ax.annotate(f"{h:.1f}%", xy=(bar.get_x() + bar.get_width() / 2, h), xytext=(0, 4),
-                    textcoords="offset points", ha="center", va="bottom", fontsize=10, fontweight="bold")
-
-    out_path = OUTPUT_DIR / filename
-    plt.tight_layout()
-    plt.savefig(out_path, dpi=300)
-    plt.close(fig)
-    return str(out_path)
-
-
-def set_rtl(paragraph) -> None:
+        out_path = OUTPUT_DIR / filename
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=240)
+        return str(out_path)
+    finally:
+        plt.close(fig)
+        plt.close("all")
+        gc.collect()
+def set_rtl(paragraph: Any) -> None:
     paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     pPr = paragraph._p.get_or_add_pPr()
     pPr.append(OxmlElement("w:bidi"))
+
+
+def _apply_ar_font(run: Any, font_name: str = "Traditional Arabic", size_pt: float = 14.0) -> None:
+    run.font.name = font_name
+    run.font.size = Pt(size_pt)
+    rpr = run._r.get_or_add_rPr()
+    rpr.append(
+        parse_xml(
+            f'<w:rFonts {nsdecls("w")} w:ascii="{font_name}" w:hAnsi="{font_name}" w:cs="{font_name}" w:eastAsia="{font_name}"/>'
+        )
+    )
+    rpr.append(OxmlElement("w:rtl"))
 
 
 def build_cover_with_logos(doc: Document, title: str, author_line: str, logos: list[bytes]) -> None:
@@ -148,44 +213,54 @@ def build_cover_with_logos(doc: Document, title: str, author_line: str, logos: l
         tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
         for idx, img_bytes in enumerate(logos):
             cell = tbl.cell(0, idx)
-            p = cell.paragraphs[0]
+            p = next(iter(cell.paragraphs))
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            p.add_run().add_picture(io.BytesIO(img_bytes), width=Inches(1.6))
+            try:
+                p.add_run().add_picture(io.BytesIO(img_bytes), width=Inches(1.5))
+            except Exception:
+                pass
 
-    doc.add_paragraph("\n" * 3)
+    doc.add_paragraph("\n" * 2)
     p_title = doc.add_paragraph()
     p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_title._p.get_or_add_pPr().append(OxmlElement("w:bidi"))
     r_title = p_title.add_run(title)
     r_title.bold = True
-    r_title.font.size = Pt(22)
     r_title.font.color.rgb = RGBColor(30, 58, 138)
+    _apply_ar_font(r_title, "Traditional Arabic", 22.0)
 
-    doc.add_paragraph("\n" * 4)
+    doc.add_paragraph("\n" * 3)
     p_auth = doc.add_paragraph()
     set_rtl(p_auth)
     r_auth = p_auth.add_run(author_line)
     r_auth.bold = True
-    r_auth.font.size = Pt(13)
+    _apply_ar_font(r_auth, "Traditional Arabic", 14.0)
     doc.add_page_break()
 
 
 def add_unified_metrics_table(doc: Document, metrics: list[dict[str, Any]]) -> None:
     """إدراج جدول النتائج الموحد بتصميم عربي RTL."""
+    if not metrics:
+        return
     headers = ["مؤشر الأداء", "الوضع السابق", "الوضع الحالي", "نسبة التحسن"]
     table = doc.add_table(rows=len(metrics) + 1, cols=4)
     table.style = "Table Grid"
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table._tbl.tblPr.append(parse_xml(f'<w:bidiVisual {nsdecls("w")}/>'))
 
     for c_idx, h_text in enumerate(headers):
         cell = table.cell(0, c_idx)
-        cell.text = h_text
-        set_rtl(cell.paragraphs[0])
+        p = next(iter(cell.paragraphs))
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p._p.get_or_add_pPr().append(OxmlElement("w:bidi"))
         cell._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="1E3A8A"/>'))
-        for r in cell.paragraphs[0].runs:
-            r.bold = True
-            r.font.color.rgb = RGBColor(255, 255, 255)
+        r = p.add_run(h_text)
+        r.bold = True
+        r.font.color.rgb = RGBColor(255, 255, 255)
+        _apply_ar_font(r, "Traditional Arabic", 13.5)
 
     for r_idx, m in enumerate(metrics, start=1):
+        bg = "F8FAFC" if r_idx % 2 == 0 else "FFFFFF"
         row_vals = [
             str(m.get("label", "")),
             str(m.get("before", "")),
@@ -194,37 +269,19 @@ def add_unified_metrics_table(doc: Document, metrics: list[dict[str, Any]]) -> N
         ]
         for c_idx, val in enumerate(row_vals):
             cell = table.cell(r_idx, c_idx)
-            cell.text = val
-            set_rtl(cell.paragraphs[0])
+            p = next(iter(cell.paragraphs))
+            set_rtl(p)
+            cell._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="{bg}"/>'))
+            r = p.add_run(val)
+            r.bold = c_idx == 0
+            _apply_ar_font(r, "Traditional Arabic", 13.0)
+
 
 def fetch_wikimedia_logo(entity_name: str) -> Optional[bytes]:
     """جلب الشعار الرسمي للجهة من Wikimedia API الموثوقة دون حظر."""
     try:
-        api = "https://" + "commons.wikimedia.org/w/api.php"
-        params = {
-            "action": "query",
-            "generator": "search",
-            "gsrsearch": f"filetype:bitmap {entity_name} logo",
-            "gsrnamespace": 6,
-            "gsrlimit": 3,
-            "prop": "imageinfo",
-            "iiprop": "url",
-            "format": "json",
-        }
-        headers = {"User-Agent": "AlbaraaResearchBot/1.0"}
-        res = requests.get(api, params=params, headers=headers, timeout=10).json()
-        pages = res.get("query", {}).get("pages", {})
-        for p in pages.values():
-            url = p.get("imageinfo", [{}])[0].get("url")
-            if url:
-                img_r = requests.get(url, headers=headers, timeout=10)
-                if img_r.status_code == 200 and len(img_r.content) > 2000:
-                    return img_r.content
-    except Exception:
-        pass
-    return None
-
-def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
+        en_name = ai_ask(entity_name, "Translate this organization name to English only:", mode="fast").strip()
+        search_term = en_name if en_name and len(en_name)  str:
     """توليد مخطط معماري هندسي عربي احترافي للطبقات الست."""
     layers = [
         ("طبقة القنوات والروبوتية (channels/)", "#0F172A"),
@@ -234,20 +291,36 @@ def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
         ("طبقة الذكاء والذاكرة الهجينة (intelligence/)", "#2563EB"),
         ("طبقة الرصد والتقييم المعياري (telemetry/)", "#D97706"),
     ]
-    fig, ax = plt.subplots(figsize=(8.5, 5.2), dpi=300)
-    ax.axis("off")
-    ax.set_title(ar_text("المعمارية الهندسية المتكاملة للمنظومة"), fontsize=14, fontweight="bold", pad=12, color="#0F172A")
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    fig, ax = plt.subplots(figsize=(8.5, 5.2), dpi=240)
+    try:
+        ax.axis("off")
+        ax.set_title(ar_text("المعمارية الهندسية المتكاملة للمنظومة"), fontsize=14, fontweight="bold", pad=12, color="#0F172A")
 
-    y_pos = 0.85
-    for title, color in layers:
-        rect = plt.Rectangle((0.12, y_pos - 0.09), 0.76, 0.10, facecolor=color, edgecolor="white", linewidth=2, transform=ax.transAxes)
-        ax.add_patch(rect)
-        ax.text(0.5, y_pos - 0.04, ar_text(title), color="white", fontsize=11, fontweight="bold", ha="center", va="center", transform=ax.transAxes)
-        y_pos -= 0.145
+        y_pos = 0.85
+        for title, color in layers:
+            rect = plt.Rectangle(
+                (0.12, y_pos - 0.09), 0.76, 0.10, facecolor=color, edgecolor="white", linewidth=2, transform=ax.transAxes
+            )
+            ax.add_patch(rect)
+            ax.text(
+                0.5,
+                y_pos - 0.04,
+                ar_text(title),
+                color="white",
+                fontsize=11,
+                fontweight="bold",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+            )
+            y_pos -= 0.145
 
-    out_path = OUTPUT_DIR / filename
-    plt.tight_layout()
-    plt.savefig(out_path, dpi=300)
-    plt.close(fig)
-    return str(out_path)
-
+        out_path = OUTPUT_DIR / filename
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=240)
+        return str(out_path)
+    finally:
+        plt.close(fig)
+        plt.close("all")
+        gc.collect()

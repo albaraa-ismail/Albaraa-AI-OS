@@ -404,7 +404,7 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
         return
 
     task_routes = [
-        (("ارسم", "صورة ل", "صوره ل", "شعار", "تصميم بصري"), lambda t: safe_run(_send_generated_image, cid, t)),
+        (("ارسم", "صورة ل", "صوره ل", "ارسم شعار", "صمم شعار", "تصميم بصري"), lambda t: safe_run(_send_generated_image, cid, t)),
         (("لوحة حية", "لوحة تحكم", "قياس الإنتاجية", "قياس الانتاجية", "لوحة باور بي", "باور بي اي حية", "live power bi"), lambda t: safe_run(make_live_powerbi, cid, t)),
         (("تقرير الأداء", "قياس الأداء", "kpi"), lambda t: safe_run(make_kpi, cid)),
         (("دليل باور بي", "هندسة باور بي", "dax"), lambda t: safe_run(_run_with_tip, make_powerbi_kit, cid, t)),
@@ -488,7 +488,6 @@ def _push_to_github(cid: str, task: str) -> None:
     requests.put(f"{GITHUB_API}/repos/{full_name}/contents/index.html", headers=headers, json={"message": "Initial commit", "content": b64_code}, timeout=15)
     send_msg(cid, f"✅ *تم إنشاء المستودع ورفع المشروع على GitHub بنجاح:*\n{html_url}")
 
-
 BOT_PREFIXES = (
     "🔍", "⚙️", "🛡️", "📑", "🌐", "🚀", "💻", "⚠", "✅", "🤖", "📊", "📄", "📽️", "🎨",
     "👥", "💡", "🧠", "🎙", "📚", "🔄", "📌", "📦", "🛍️", "🏗️", "⚖️", "🧾", "🔬", "❌", "↩️", "👁️",
@@ -522,13 +521,20 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
 
     low_cap = caption.lower()
     if mime.startswith("image/") and low_cap.startswith(("احفظ شعار", "حفظ شعار")):
+        import glob
         import requests as _req
         logo_name = caption.split("شعار", 1)[-1].strip() or "شعار_رسمي"
         img_raw = _req.get(dl_url, timeout=15).content
         b64_img = base64.b64encode(img_raw).decode("utf-8")
         sb("POST", "self_learning_logs", {"user_role": f"logo:{logo_name}", "lesson_learned": b64_img, "is_active": True})
-        send_msg(cid, f"✅ تم حفظ الشعار باسم: *{logo_name}* في مكتبة الشعارات الدائمة.")
+        for old_f in glob.glob("/tmp/albaraa_logos/*.png"):
+            try:
+                os.remove(old_f)
+            except OSError:
+                pass
+        send_msg(cid, f"✅ تم حفظ الشعار باسم: *{logo_name}* وتحديث الكاش المحلي بنجاح.")
         return
+
     send_msg(cid, "👁 جاري قراءة وتحليل المرفق بدقة واستخراج كافة المتطلبات...")
     analysis = read_media_from_url(dl_url, mime, caption)
 

@@ -1261,3 +1261,9 @@ def make_powerbi_kit(cid: str, msg: str) -> None:
         "هندسة البيانات ومعادلات DAX",
         sections,
         _detect_font(msg),
+        f"📈 تم إعداد دليل Power BI ومعادلات DAX لـ: *{title}*",
+        "office.powerbi_kit_exported",
+        with_cover=True,
+        logos=logos,
+        body_font_size=13.0,
+    )

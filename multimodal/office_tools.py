@@ -60,10 +60,11 @@ def _clean_title(msg: str) -> str:
 def _detect_font(msg: str) -> str:
     low = msg.lower()
     for keys, font in [
+        (("traditional arabic", "تراديشنال", "بحث", "علمي", "أكاديمي", "دراسة", "رسالة", "تخرج"), "Traditional Arabic"),
         (("cairo", "كايرو"), "Cairo"),
         (("tajawal", "تجول"), "Tajawal"),
         (("amiri", "أميري"), "Amiri"),
-        (("بحث", "علمي", "أكاديمي", "دراسة", "رسالة", "تخرج"), "Traditional Arabic"),
+        (("times new roman",), "Times New Roman"),
     ]:
         if any(k in low for k in keys):
             return font
@@ -75,17 +76,22 @@ def _extract_and_fetch_logos(msg: str, max_logos: int = 3) -> list[str]:
 
     entities_data = ai_ask_json(
         f"النص: {msg}\n"
-        "استخرج أسماء الجهات الرسمية أو الوزارات أو الجامعات أو الأكاديميات فقط (تجاهل أسماء البرمجيات والشركات التقنية مثل Python, WhatsApp, Gemini, Groq, Supabase, Word, Excel). "
-        "اكتب الاسم العربي الرسمي متبوعاً بالإنجليزي الرسمي (مثال: المؤسسة العامة للتدريب التقني والمهني TVTC). "
+        "استخرج أسماء الجهات الرسمية أو الوزارات أو الجامعات أو الأكاديميات فقط (تجاهل أسماء البرمجيات والشركات التقنية مثل Python, WhatsApp, Gemini, Groq, Supabase, Word, Excel, GitHub, LinkedIn). "
+        "اكتب الاسم العربي الرسمي المختصر للجهة الرئيسية فقط بدون دمج الإنجليزية وبدون إدارات فرعية مكررة (مثال: المؤسسة العامة للتدريب التقني والمهني، أكاديمية التعلم). "
         'أرجع JSON فقط: {"entities": ["الجهة 1", "الجهة 2"]}. إذا لم تذكر أي جهة رسمية أرجع قائمة فارغة.',
         "خبير استخراج كيانات مؤسسية.",
         mode="fast",
     )
     entities = entities_data.get("entities", []) if isinstance(entities_data, dict) else []
-    logos = []
+    logos: list[str] = []
+    seen_paths: set[str] = set()
     for ent in entities[:max_logos]:
-        path = fetch_dynamic_logo(str(ent))
-        if path and os.path.exists(path):
+        clean_ent = str(ent).strip()
+        if not clean_ent:
+            continue
+        path = fetch_dynamic_logo(clean_ent)
+        if path and os.path.exists(path) and path not in seen_paths:
+            seen_paths.add(path)
             logos.append(path)
     return logos
 
@@ -101,7 +107,7 @@ def _fetch_real_academic_refs(topic: str, limit: int = 10) -> tuple[str, str]:
         import arxiv
 
         client = arxiv.Client()
-        search = arxiv.Search(query=en_topic, max_results=5, sort_by=arxiv.SortCriterion.Relevance)
+        search = arxiv.Search(query=en_topic, max_results=max(1, limit // 2), sort_by=arxiv.SortCriterion.Relevance)
         for r in client.results(search):
             authors = ", ".join([a.name for a in r.authors[:3]]) or "Research Team"
             year = r.published.year if r.published else 2026
@@ -110,7 +116,6 @@ def _fetch_real_academic_refs(topic: str, limit: int = 10) -> tuple[str, str]:
             refs_abstracts.append(f"• ({authors}, {year}) — {r.title}: {summary}")
     except Exception:
         pass
-
     if len(refs_apa) < limit:
         try:
             from semanticscholar import SemanticScholar
@@ -118,7 +123,7 @@ def _fetch_real_academic_refs(topic: str, limit: int = 10) -> tuple[str, str]:
             sch = SemanticScholar(timeout=8)
             results = sch.search_paper(en_topic, limit=limit - len(refs_apa))
             for item in results:
-                if item.title and item.year:
+                if getattr(item, "title", None) and getattr(item, "year", None):
                     auths = ", ".join([a.name for a in (item.authors or [])[:3] if getattr(a, "name", None)]) or "Research Team"
                     venue = item.venue or "International Journal"
                     abstract = (item.abstract or "").replace("\n", " ").strip()[:1200]
@@ -147,6 +152,7 @@ def _fetch_visual(query: str, out_path: str) -> str:
 def _make_word_chart(title: str, labels: list[str], values: list[float], out_path: str) -> str:
     if not labels or not values:
         return ""
+    fig = None
     try:
         import matplotlib
 
@@ -157,8 +163,18 @@ def _make_word_chart(title: str, labels: list[str], values: list[float], out_pat
         plt.rcParams["axes.unicode_minus"] = False
         fig, ax = plt.subplots(figsize=(7.8, 3.4), dpi=180)
         colors = ["#0B192C", "#1E3E62", "#D97706", "#059669", "#2563EB", "#7C3AED"]
-        clean_labels = [_ar_text(l, 22) for l in labels[:6]]
-        clean_vals = [float(v) for v in values[: len(clean_labels)]]
+
+        clean_labels: list[str] = []
+        clean_vals: list[float] = []
+        for lbl, val in zip(labels[:6], values[:6]):
+            try:
+                clean_vals.append(float(val))
+                clean_labels.append(_ar_text(lbl, 22))
+            except (ValueError, TypeError):
+                continue
+
+        if not clean_vals:
+            return ""
 
         bars = ax.bar(clean_labels, clean_vals, color=colors[: len(clean_vals)], width=0.45)
         ax.set_title(_ar_text(title), fontsize=12, fontweight="bold", color="#0B192C", pad=14)
@@ -166,7 +182,7 @@ def _make_word_chart(title: str, labels: list[str], values: list[float], out_pat
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         max_v = max(clean_vals) if clean_vals else 100
-        ax.set_ylim(0, max_v * 1.18)
+        ax.set_ylim(0, (max_v * 1.18) if max_v > 0 else 10)
 
         for b in bars:
             h = b.get_height()
@@ -182,11 +198,19 @@ def _make_word_chart(title: str, labels: list[str], values: list[float], out_pat
             )
         plt.tight_layout()
         plt.savefig(out_path, bbox_inches="tight")
-        plt.close(fig)
-        plt.close("all")
         return out_path if os.path.exists(out_path) else ""
     except Exception:
         return ""
+    finally:
+        try:
+            import matplotlib.pyplot as plt
+
+            if fig is not None:
+                plt.close(fig)
+            plt.close("all")
+        except Exception:
+            pass
+        gc.collect()
 
 
 def _drop(*paths: str) -> None:
@@ -225,6 +249,8 @@ def make_kpi(cid: str) -> None:
     _drop(path)
     del wb
     gc.collect()
+
+
 def _build_word_doc(
     cid: str,
     title: str,
@@ -256,8 +282,15 @@ def _build_word_doc(
         sec.left_margin = Mm(22)
         sec.right_margin = Mm(22)
 
-    doc.styles["Normal"].font.name = font_name
-    doc.styles["Normal"].font.size = Pt(body_font_size)
+    normal_style = doc.styles["Normal"]
+    normal_style.font.name = font_name
+    normal_style.font.size = Pt(body_font_size)
+    rpr_style = normal_style._element.get_or_add_rPr()
+    rpr_style.append(
+        parse_xml(
+            f'<w:rFonts {nsdecls("w")} w:ascii="{font_name}" w:hAnsi="{font_name}" w:cs="{font_name}" w:eastAsia="{font_name}"/>'
+        )
+    )
 
     def _add(
         target: Any,
@@ -281,6 +314,13 @@ def _build_word_doc(
         run.font.size = Pt(size)
         run.font.bold = bold
         run.font.color.rgb = RGBColor(*rgb)
+        rpr = run._r.get_or_add_rPr()
+        rpr.append(
+            parse_xml(
+                f'<w:rFonts {nsdecls("w")} w:ascii="{font_name}" w:hAnsi="{font_name}" w:cs="{font_name}" w:eastAsia="{font_name}"/>'
+            )
+        )
+        rpr.append(OxmlElement("w:rtl"))
 
     cover, mid_img, chart_img = "", "", ""
     meta = meta_info or {}
@@ -300,14 +340,21 @@ def _build_word_doc(
             doc.add_paragraph()
 
         if meta.get("header_org"):
-            _add(doc, meta["header_org"], 13, True, (30, 62, 98), 2, 12, align=WD_ALIGN_PARAGRAPH.CENTER, line_spacing=1.2)
+            _add(doc, meta["header_org"], 14, True, (30, 62, 98), 2, 12, align=WD_ALIGN_PARAGRAPH.CENTER, line_spacing=1.35)
 
         tbl_cov = doc.add_table(rows=1, cols=1)
         tbl_cov.alignment = WD_TABLE_ALIGNMENT.CENTER
         c0 = tbl_cov.cell(0, 0)
-        c0._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="0B192C"/>'))
+        tc_pr = c0._tc.get_or_add_tcPr()
+        tc_pr.append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="0B192C"/>'))
+        tc_pr.append(
+            parse_xml(
+                f'<w:tcMar {nsdecls("w")}><w:top w:w="220" w:type="dxa"/><w:bottom w:w="220" w:type="dxa"/><w:left w:w="240" w:type="dxa"/><w:right w:w="240" w:type="dxa"/></w:tcMar>'
+            )
+        )
         _add(next(iter(c0.paragraphs)), title, 22, True, (255, 209, 102), 14, 8, align=WD_ALIGN_PARAGRAPH.CENTER)
         _add(c0, subtitle, 14, False, (255, 255, 255), 4, 14, align=WD_ALIGN_PARAGRAPH.CENTER)
+
         if any(meta.get(k) for k in ("author_name", "department", "due_date")):
             doc.add_paragraph()
             if meta.get("author_name"):
@@ -315,13 +362,10 @@ def _build_word_doc(
             if meta.get("department"):
                 _add(doc, f"الجهة / التخصص: {meta['department']}", 14, True, (30, 62, 98), 2, 4, align=WD_ALIGN_PARAGRAPH.CENTER)
             if meta.get("due_date"):
-                _add(doc, f"التاريخ المعتمد: {meta['due_date']}", 13, False, (71, 85, 105), 2, 6, align=WD_ALIGN_PARAGRAPH.CENTER)
-
-        
+                _add(doc, f"التاريخ المعتمد: {meta['due_date']}", 14, False, (71, 85, 105), 2, 6, align=WD_ALIGN_PARAGRAPH.CENTER)
 
         _add(doc, f"تاريخ الإصدار: {today_dates()}", 12, False, (100, 116, 139), 10, 2, align=WD_ALIGN_PARAGRAPH.CENTER)
         doc.add_page_break()
-
     def _render_md_table(md_lines: list[str]) -> None:
         parsed_rows: list[list[str]] = []
         for r_line in md_lines:
@@ -334,6 +378,7 @@ def _build_word_doc(
         tbl_m = doc.add_table(rows=len(parsed_rows), cols=cols_cnt)
         tbl_m.style = "Table Grid"
         tbl_m.alignment = WD_TABLE_ALIGNMENT.CENTER
+        tbl_m._tblPr.append(OxmlElement("w:bidiVisual"))
         for ri, r_vals in enumerate(parsed_rows):
             bg = "0B192C" if ri == 0 else ("F8FAFC" if ri % 2 == 0 else "FFFFFF")
             fg = (255, 209, 102) if ri == 0 else (15, 23, 42)
@@ -361,6 +406,8 @@ def _build_word_doc(
             _add(doc, sec_title, 18, True, (11, 25, 44), 8, 10, align=WD_ALIGN_PARAGRAPH.CENTER)
             tbl_idx = doc.add_table(rows=len(sections) + 1, cols=2)
             tbl_idx.style = "Table Grid"
+            tbl_idx.alignment = WD_TABLE_ALIGNMENT.CENTER
+            tbl_idx._tblPr.append(OxmlElement("w:bidiVisual"))
             for ci, h in enumerate(("موضوع القسم / الفصل", "الرقم")):
                 tbl_idx.cell(0, ci)._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="0B192C"/>'))
                 _add(next(iter(tbl_idx.cell(0, ci).paragraphs)), h, 14, True, (255, 209, 102), 3, 3, align=WD_ALIGN_PARAGRAPH.CENTER)
@@ -434,9 +481,11 @@ def _build_word_doc(
 
             if table_rows and len(table_rows) > 1 and isinstance(table_rows, list) and isinstance(table_rows[0], list):
                 _add(doc, "📊 جدول المقارنة والمؤشرات التحليلية", 15, True, (11, 25, 44), 12, 6)
-                num_cols = max(len(table_rows[0]), 1)
+                num_cols = max((len(r) for r in table_rows if isinstance(r, list)), default=1)
                 tbl_d = doc.add_table(rows=len(table_rows), cols=num_cols)
                 tbl_d.style = "Table Grid"
+                tbl_d.alignment = WD_TABLE_ALIGNMENT.CENTER
+                tbl_d._tblPr.append(OxmlElement("w:bidiVisual"))
                 for ri, row_vals in enumerate(table_rows):
                     bg = "0B192C" if ri == 0 else ("F8FAFC" if ri % 2 == 0 else "FFFFFF")
                     fg = (255, 209, 102) if ri == 0 else (15, 23, 42)
@@ -454,26 +503,50 @@ def _build_word_doc(
     _drop(path, cover, mid_img, chart_img)
     del doc
     gc.collect()
-
-
 def make_word(cid: str, msg: str) -> None:
+    sys_p = (
+        "أنت خبير أكاديمي ومستشار إداري متخصص في صياغة الوثائق والأبحاث والتقارير الرسمية "
+        "باللغة العربية الفصحى الرصينة والمنظمة. التزم التزاماً تاماً بجميع البيانات والتفاصيل "
+        "المحددة في طلب المستخدم دون تحريف أو نقصان."
+    )
     low_msg = msg.lower()
     is_deep_thesis = any(
         k in low_msg
-        for k in ("تدريب تعاوني", "التدريب التعاوني", "40 صفحة", "بحث شامل", "بحث متكامل", "رسالة", "أطروحة", "مشروع تخرج")
+        for k in (
+            "تدريب تعاوني",
+            "التدريب التعاوني",
+            "التدريب الأهلي",
+            "40 صفحة",
+            "بحث شامل",
+            "بحث متكامل",
+            "رسالة",
+            "أطروحة",
+            "مشروع تخرج",
+            "صفحة الغلاف",
+            "الإهداء",
+            "ملخص الدراسة",
+        )
     )
-    is_ac = is_deep_thesis or any(k in low_msg for k in ("بحث", "علمي", "أكاديمي", "اكاديمي", "دراسة", "مراجع"))
+    is_ac = is_deep_thesis or any(
+        k in low_msg for k in ("بحث", "علمي", "أكاديمي", "اكاديمي", "دراسة", "مراجع")
+    )
 
     if is_deep_thesis:
-        send_msg(cid, "🎓 جاري استخراج البيانات، جلب الشعارات الرسمية، وبناء الدراسة الأكاديمية الشاملة (A4، خط 14)...")
-        info = ai_ask_json(
-            f"النص: {msg}\n"
-            "استخرج بيانات الغلاف من النص إن وُجدت (العنوان، اسم الباحث/المتدرب، الجهة/التخصص، الترويسة الرسمية، تاريخ التسليم). "
-            "إذا لم يُذكر عنوان فاقترح عنواناً أكاديمياً دقيقاً يناسب الموضوع.\n"
-            'أرجع JSON فقط: {"title": "عنوان البحث", "header_org": "الترويسة الرسمية إن وجدت", "author_name": "اسم المعد", "department": "التخصص أو الجهة", "due_date": "التاريخ المعتمد إن وجد"}',
-            "منسق دراسات وأبحاث أكاديمية.",
-            mode="fast",
-        ) or {}
+        send_msg(
+            cid,
+            "🎓 جاري استخراج البيانات، جلب الشعارات الرسمية، وبناء الوثيقة الأكاديمية (A4، خط 14)...",
+        )
+        info = (
+            ai_ask_json(
+                f"النص: {msg}\n"
+                "استخرج بيانات الغلاف من النص بدقة تامة إن وُجدت (العنوان، اسم الباحث/المتدرب، الجهة/التخصص، الترويسة الرسمية، تاريخ التسليم). "
+                "إذا لم يُذكر عنوان فاقترح عنواناً أكاديمياً دقيقاً يناسب الموضوع.\n"
+                'أرجع JSON فقط: {"title": "عنوان البحث", "header_org": "الترويسة الرسمية إن وجدت", "author_name": "اسم المعد", "department": "التخصص أو الجهة", "due_date": "التاريخ المعتمد إن وجد"}',
+                "منسق دراسات وأبحاث أكاديمية.",
+                mode="fast",
+            )
+            or {}
+        )
         title = info.get("title") or _clean_title(msg)
         logos = _extract_and_fetch_logos(msg, max_logos=3)
         real_refs, real_abstracts = _fetch_real_academic_refs(title, limit=10)
@@ -484,12 +557,17 @@ def make_word(cid: str, msg: str) -> None:
             "department": info.get("department", ""),
             "due_date": info.get("due_date", ""),
         }
+        is_partial_custom = any(
+            k in low_msg for k in ("فقط", "يتضمن:", "ملخص الدراسة العلمية")
+        ) and not any(
+            k in low_msg for k in ("40 صفحة", "بحث شامل", "بحث متكامل", "كامل الفصول")
+        )
 
-        plan = [
+        full_plan = [
             ("الإهداء والسيرة الذاتية", True, "اكتب صفحة إهداء أكاديمية راقية تليها سيرة ذاتية مختصرة للمتدرب بناءً على البيانات والتخصص المذكورين في الطلب فقط دون اختلاق شهادات أو خبرات أو تواريخ غير مذكورة."),
             ("شكر وتقدير", True, "اكتب صفحة شكر وتقدير رسمية للجهات العلمية والتدريبية والمشرفين المذكورين في الطلب."),
             ("فهرس المحتويات", True, ""),
-            ("ملخص البحث", True, "اكتب ملخصاً علمياً شاملاً للبحث (400 كلمة) يوضح خلفية الدراسة، مشكلتها، منهجيتها، وأبرز النتائج المتوقعة."),
+            ("ملخص البحث", True, "اكتب ملخصاً علمياً شاملاً للبحث (400-500 كلمة) يوضح خلفية الدراسة، مشكلتها، منهجيتها، وأبرز النتائج المتوقعة."),
             ("الفصل الأول: الإطار العام للبحث — أولاً: مقدمة البحث", True, "اكتب مقدمة أكاديمية موسعة ومعمقة حول موضوع البحث وأهميته العلمية والعملية (لا تقل عن 900 كلمة)."),
             ("ثانياً: مشكلة البحث وتساؤلاته", False, "صغ مشكلة البحث بأسلوب علمي دقيق، وحدد السؤال الرئيس والأسئلة الفرعية والفرضيات البحثية بالتفصيل (700 كلمة)."),
             ("ثالثاً: أهمية البحث", False, "فصّل الأهمية النظرية والتطبيقية للبحث على مستوى التخصص، والمنشأة، وسوق العمل السعودي ورؤية 2030 (600 كلمة)."),
@@ -504,14 +582,24 @@ def make_word(cid: str, msg: str) -> None:
             ("رابعاً: الملاحق (نموذج التقييم والجداول التحليلية)", True, "صمم بطاقة تقييم تقني وعلمي متكاملة مكونة من 15 معياراً مقسمة على 3 محاور بمقياس ليكرت الخماسي لقياس كفاءة الأتمتة وجودة المخرجات وسهولة الاستخدام."),
         ]
 
-        from multimodal.quality_engine import build_unified_contract
+        plan = full_plan[:4] if is_partial_custom else full_plan
 
-        contract = build_unified_contract(title, msg)
+        contract: dict[str, Any] = {}
+        try:
+            from multimodal.quality_engine import build_unified_contract
+
+            contract = build_unified_contract(title, msg) or {}
+        except Exception:
+            contract = {}
+
         metrics_list = contract.get("metrics", [])
         metrics_summary = "\n".join(
-            [f"- {m['label']}: قبل ({m['before']}) -> بعد ({m['after']}) | نسبة التحسن: {m['improvement_pct']}%" for m in metrics_list]
+            [
+                f"- {m.get('label', '')}: قبل ({m.get('before', '')}) -> بعد ({m.get('after', '')}) | نسبة التحسن: {m.get('improvement_pct', '')}%"
+                for m in metrics_list
+                if isinstance(m, dict)
+            ]
         )
-
         repo_context = ""
         if any(k in low_msg for k in ("albaraa", "البراء", "منظومة", "النظام")):
             repo_context = (
@@ -537,7 +625,7 @@ def make_word(cid: str, msg: str) -> None:
                 f"{repo_context}\n"
                 "قواعد إلزامية:\n"
                 "- اكتب بأسلوب أكاديمي عربي رصين ومفصل جداً (فقرات متماسكة وعناوين فرعية).\n"
-                "- يُمنع تكرار اسم الباحث الكامل داخل الفقرات؛ يُذكر في الغلاف والإهداء فقط.\n"
+                "- يُمنع تكرار اسم الباحث الكامل داخل الفقرات؛ يُذكر في الغلاف والإهداء والبيانات الشخصية المحددة فقط.\n"
                 "- يُمنع اختراع مراجع افتراضية أو سنوات مستقبلية أو الاعتذار عن الكتابة.\n"
                 f"- سياق الأقسام السابقة: {rolling_ctx[-600:]}"
             )
@@ -551,23 +639,41 @@ def make_word(cid: str, msg: str) -> None:
             sections.append((sec_title, body, new_page))
             rolling_ctx += f" | {sec_title}: {body[:120]}"
 
-            chart_d = {
-            "title": "مؤشرات الأداء ونسبة التحسن (%)",
-            "labels": [str(m.get("label", ""))[:22] for m in metrics_list],
-            "values": [float(re.sub(r"[^\d.]", "", str(m.get("improvement_pct", 0))) or 0) for m in metrics_list],
-        }
-        unified_table = [["مؤشر الأداء", "الوضع السابق", "الوضع الحالي", "نسبة التحسن"]] + [
-            [str(m.get("label", "")), str(m.get("before", "")), str(m.get("after", "")), f"{m.get('improvement_pct', 0)}%"]
-            for m in metrics_list
-        ]
-
+        chart_d = (
+            {
+                "title": "مؤشرات الأداء ونسبة التحسن (%)",
+                "labels": [str(m.get("label", ""))[:22] for m in metrics_list if isinstance(m, dict)],
+                "values": [
+                    float(re.sub(r"[^\d.]", "", str(m.get("improvement_pct", 0))) or 0)
+                    for m in metrics_list
+                    if isinstance(m, dict)
+                ],
+            }
+            if metrics_list
+            else None
+        )
+        unified_table = (
+            [["مؤشر الأداء", "الوضع السابق", "الوضع الحالي", "نسبة التحسن"]]
+            + [
+                [
+                    str(m.get("label", "")),
+                    str(m.get("before", "")),
+                    str(m.get("after", "")),
+                    f"{m.get('improvement_pct', 0)}%",
+                ]
+                for m in metrics_list
+                if isinstance(m, dict)
+            ]
+            if metrics_list
+            else None
+        )
 
         _build_word_doc(
             cid,
             title,
             "دراسة علمية وبحث تطبيقي متكامل",
             sections,
-            "Traditional Arabic",
+            _detect_font(msg),
             f"🎓 تم إنجاز البحث الأكاديمي الشامل (A4، خط 14) مع الشعارات الرسمية والمراجع الحقيقية: *{title}*",
             "office.deep_research_exported",
             with_cover=True,
@@ -578,7 +684,6 @@ def make_word(cid: str, msg: str) -> None:
             body_font_size=14.0,
         )
         return
-
     send_msg(cid, "📄 جاري جلب الشعارات الحقيقية وإعداد الوثيقة والرسوم البيانية...")
     title = _clean_title(msg)
     logos = _extract_and_fetch_logos(msg)
@@ -612,11 +717,10 @@ def make_word(cid: str, msg: str) -> None:
                 extra_refs = f"\nاعتمد على ملخصات هذه الأوراق العلمية الحقيقية في تحليل الدراسات السابقة:\n{real_abstracts[:4000]}"
             elif idx == 5 and real_refs:
                 extra_refs = f"\nاعتمد على هذه المراجع العلمية الحقيقية في التوثيق بنظام APA:\n{real_refs}"
-                sys_p = (
+            sys_p = (
                 f"أنت باحث ومستشار أكاديمي محترف. اكتب محتوى القسم ({h}) فقط بأسلوب علمي رصين ومفصل ومباشر "
                 f"بدون اعتذارات أو مقدمات جانبية.\n{extra_refs}\nتجنب تكرار ما ورد في: {rolling_context[:500]}"
             )
-
         else:
             sys_p = f"اكتب محتوى المحور ({idx}: {h}) فقط في نقاط منظمة تبدأ بـ (▪) دون تكرار: {rolling_context[:500]}"
 
@@ -645,12 +749,9 @@ def make_word(cid: str, msg: str) -> None:
         logos=logos,
         body_font_size=14.0 if is_ac else 12.5,
     )
-
-
 def make_excel(cid: str, msg: str) -> None:
     import matplotlib
     import openpyxl
-    from intelligence.research_agent import ResearchAgent
     from openpyxl.drawing.image import Image as XLImage
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -659,10 +760,21 @@ def make_excel(cid: str, msg: str) -> None:
     import matplotlib.pyplot as plt
 
     plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial"]
-    _ar = lambda txt: _ar_text(txt)
+    plt.rcParams["axes.unicode_minus"] = False
+
+    def _ar(txt: Any) -> str:
+        return _ar_text(txt)
+
     send_msg(cid, "📊 جاري جمع البيانات الحقيقية وهندسة ملف الإكسل ولوحة المؤشرات والرسوم البيانية...")
     logos = _extract_and_fetch_logos(msg, max_logos=1)
-    live_data = ResearchAgent().deep_research(msg, max_results=5)
+
+    live_data = ""
+    try:
+        from intelligence.research_agent import ResearchAgent
+
+        live_data = ResearchAgent().deep_research(msg, max_results=5) or ""
+    except Exception:
+        live_data = ""
 
     prompt = (
         f"البيانات المرجعية الحية المستخرجة حول الموضوع:\n{live_data[:8000]}\n\n"
@@ -676,7 +788,10 @@ def make_excel(cid: str, msg: str) -> None:
     res = ai_ask(msg, prompt, mode="office")
     p1, p2, p3 = ([p.strip() for p in res.split("===") if p.strip()] + ["", "", ""])[:3]
     title = p1.replace('"', "").strip()[:55] if (p1 and len(p1) < 85 and "|" not in p1) else "تقرير تقييم الأداء والكفاءة"
-    summary = p3 or "1. تعزيز برامج التطوير للوحدات دون المستهدف.\n2. ربط المؤشرات الفصلية بالإنجاز الفعلي.\n3. تعميم أفضل الممارسات التشغيلية."
+    summary = (
+        p3
+        or "1. تعزيز برامج التطوير للوحدات دون المستهدف.\n2. ربط المؤشرات الفصلية بالإنجاز الفعلي.\n3. تعميم أفضل الممارسات التشغيلية."
+    )
 
     wb = openpyxl.Workbook()
     ws_dash = wb.active
@@ -685,7 +800,10 @@ def make_excel(cid: str, msg: str) -> None:
     ws_dash.sheet_view.showGridLines = False
     ws_data = wb.create_sheet("سجل البيانات والتحليل")
     ws_data.sheet_view.rightToLeft = True
-    _fill = lambda hx: PatternFill(start_color=hx, end_color=hx, fill_type="solid")
+
+    def _fill(hx: str) -> PatternFill:
+        return PatternFill(start_color=hx, end_color=hx, fill_type="solid")
+
     f_navy, f_slate, f_white, f_zebra = _fill("0B192C"), _fill("1E3E62"), _fill("FFFFFF"), _fill("F8FAFC")
     f_green, f_blue, f_amber = _fill("DCFCE7"), _fill("DBEAFE"), _fill("FEF3C7")
     s_thin = Side(style="thin", color="CBD5E1")
@@ -694,14 +812,15 @@ def make_excel(cid: str, msg: str) -> None:
     aln_r = Alignment(horizontal="right", vertical="center", wrap_text=True)
 
     parsed = []
-    for l in (p2 if "|" in p2 else res).split("\n"):
-        if "|" in l and not set(l.replace("|", "").strip()).issubset({"-", ":", " "}):
+    for line in (p2 if "|" in p2 else res).split("\n"):
+        if "|" in line and not set(line.replace("|", "").strip()).issubset({"-", ":", " "}):
             vals = []
-            for x in l.split("|"):
+            for x in line.split("|"):
                 v = x.strip().replace("**", "")
                 if v and len(vals) < 6:
+                    clean_num = v.rstrip("%").strip()
                     try:
-                        v = float(v) if "." in v else int(v)
+                        v = float(clean_num) if "." in clean_num else int(clean_num)
                     except ValueError:
                         pass
                     vals.append(v)
@@ -728,7 +847,7 @@ def make_excel(cid: str, msg: str) -> None:
         "التقييم المعتمد",
         "خطة التطوير",
     ]
-    ws_data.row_dimensions.height = 32
+    ws_data.row_dimensions[1].height = 32
     for c_i, h in enumerate(headers, 1):
         c = ws_data.cell(1, c_i, h)
         c.fill, c.font, c.alignment, c.border = f_navy, Font(color="FFD166", size=11, bold=True), aln_c, brd
@@ -740,9 +859,9 @@ def make_excel(cid: str, msg: str) -> None:
     for idx, r in enumerate(rows, 2):
         ws_data.row_dimensions[idx].height = 26
         nm, role_t, dp, raw_ac, raw_tg, act_plan = (r + ["بند", "عام", "العمليات", 88, 90, "متابعة دورية"])[:6]
-        ac = raw_ac if isinstance(raw_ac, (int, float)) else 88
-        tg = raw_tg if isinstance(raw_tg, (int, float)) else 90
-        pct = round((ac / max(tg, 1)) * 100, 1)
+        ac = float(raw_ac) if isinstance(raw_ac, (int, float)) else 88.0
+        tg = float(raw_tg) if isinstance(raw_tg, (int, float)) else 90.0
+        pct = round((ac / max(tg, 1.0)) * 100, 1)
         sum_pct += pct
         pass_cnt += int(pct >= 85)
         eval_txt = "متفوق 🌟" if pct >= 100 else ("جيد جداً ✅" if pct >= 85 else "يحتاج تطوير ⚠️")
@@ -752,13 +871,13 @@ def make_excel(cid: str, msg: str) -> None:
             chart_tgt.append(tg)
 
         entries = [
-            f"REF-{100+idx}",
+            f"REF-{100 + idx}",
             nm,
             role_t,
             dp,
             ac,
             tg,
-            f'=ROUND((E{idx}/MAX(F{idx},1))*100,1)&"%"',
+            f"=ROUND(E{idx}/MAX(F{idx},1),3)",
             f"=ROUND(E{idx}-F{idx},1)",
             eval_txt,
             act_plan,
@@ -768,6 +887,8 @@ def make_excel(cid: str, msg: str) -> None:
             c.border = brd
             c.font = Font(color="0F172A", size=11, bold=(c_i in (1, 2, 7, 9)))
             c.alignment = aln_c if c_i in (1, 5, 6, 7, 8, 9) else aln_r
+            if c_i == 7:
+                c.number_format = "0.0%"
             if idx % 2 == 0:
                 c.fill = f_zebra
             if c_i == 9:
@@ -784,14 +905,17 @@ def make_excel(cid: str, msg: str) -> None:
         "جميع الإدارات",
         f"=SUM(E2:E{last_r})",
         f"=SUM(F2:F{last_r})",
-        f"{avg_pct}%",
+        f"=AVERAGE(G2:G{last_r})",
         f"=SUM(H2:H{last_r})",
         f"{pass_cnt} محقق",
         "المؤشر العام",
     ]
+
     for c_i, val in enumerate(tots, 1):
         c = ws_data.cell(tot_r, c_i, val)
         c.fill, c.font, c.alignment, c.border = f_slate, Font(color="FFFFFF", size=11, bold=True), aln_c, brd
+        if c_i == 7:
+            c.number_format = "0.0%"
 
     for c_i in range(1, 11):
         ws_data.column_dimensions[get_column_letter(c_i)].width = 25 if c_i in (2, 10) else (19 if c_i in (3, 4, 9) else 15)
@@ -817,7 +941,7 @@ def make_excel(cid: str, msg: str) -> None:
         ("B", "D", "إجمالي الأداء المحقق", f"=SUM('سجل البيانات والتحليل'!E2:E{last_r})", "1E3A8A"),
         ("E", "G", "متوسط نسبة الإنجاز", f"{avg_pct}%", "0F766E"),
         ("H", "J", "الفارق عن المستهدف", f"=SUM('سجل البيانات والتحليل'!H2:H{last_r})", "B45309"),
-        ("K", "M", "نسبة المحققين للمعيار", f"{round((pass_cnt/cnt)*100)}%", "4338CA"),
+        ("K", "M", "نسبة المحققين للمعيار", f"{round((pass_cnt / cnt) * 100)}%", "4338CA"),
     ]
     ws_dash.row_dimensions[6].height, ws_dash.row_dimensions[7].height = 26, 40
     for cs, ce, tk, fk, hx in cards:
@@ -882,13 +1006,15 @@ def make_excel(cid: str, msg: str) -> None:
         f"📊 تم إعداد لوحة القيادة: *{title}*\n✨ تشمل: الشعارات الرسمية + بطاقات المؤشرات + سجل البيانات وخطة التطوير.",
     )
     BUS.publish("office.excel_exported", {"cid": cid, "title": title})
-    _drop(path, chart_img, *(logos or []))
+    tmp_logos = [lp for lp in (logos or []) if lp.startswith("/tmp/")]
+    _drop(path, chart_img, *tmp_logos)
     del wb
     gc.collect()
 
 
-def _inject_slide_animation(slide) -> None:
+def _inject_slide_animation(slide: Any) -> None:
     from lxml import etree
+
     try:
         ns_p = "http://openxmlformats.org"
         trans_xml = f'<p:transition xmlns:p="{ns_p}" spd="med"><p:fade/></p:transition>'
@@ -896,9 +1022,7 @@ def _inject_slide_animation(slide) -> None:
     except Exception:
         pass
 
-
 def make_pptx(cid: str, msg: str) -> None:
-    from intelligence.research_agent import ResearchAgent
     from pptx import Presentation
     from pptx.dml.color import RGBColor
     from pptx.enum.text import PP_ALIGN
@@ -908,7 +1032,14 @@ def make_pptx(cid: str, msg: str) -> None:
     send_msg(cid, "📽️ جاري استخراج الحقائق والشعارات وتصميم العرض التقديمي المتحرك بالصور والرسوم...")
     title = _clean_title(msg)
     logos = _extract_and_fetch_logos(msg)
-    live_notes = ResearchAgent().deep_research(msg, max_results=5)
+
+    live_notes = ""
+    try:
+        from intelligence.research_agent import ResearchAgent
+
+        live_notes = ResearchAgent().deep_research(msg, max_results=5) or ""
+    except Exception:
+        live_notes = ""
 
     prompt = (
         f"أنشئ محتوى عرض تقديمي احترافي ومفصل حول: {msg}\n"
@@ -933,16 +1064,15 @@ def make_pptx(cid: str, msg: str) -> None:
         RGBColor(15, 23, 42),
     )
 
-    def _p(tf, txt, sz, clr, bold=False, align=PP_ALIGN.RIGHT, sp=0, first=False):
+    def _p(tf: Any, txt: str, sz: float, clr: RGBColor, bold: bool = False, align=PP_ALIGN.RIGHT, sp: float = 0, first: bool = False) -> None:
         p = next(iter(tf.paragraphs)) if first else tf.add_paragraph()
-        p.text, p.alignment, p.font.name, p.font.size, p.font.bold, p.font.color.rgb = (
-            txt,
-            align,
-            font_name,
-            Pt(sz),
-            bold,
-            clr,
-        )
+        p.text = txt
+        p.alignment = align
+        p._pPr.set("rtl", "1")
+        p.font.name = font_name
+        p.font.size = Pt(sz)
+        p.font.bold = bold
+        p.font.color.rgb = clr
         if sp:
             p.space_before = Pt(sp)
 
@@ -1008,6 +1138,7 @@ def make_pptx(cid: str, msg: str) -> None:
                 pass
 
         htf = s.shapes.add_textbox(Inches(1.8), Inches(0.25), Inches(10.7), Inches(0.7)).text_frame
+        htf.word_wrap = True
         _p(htf, f"{idx}. {sl.get('heading', '')}", 26, GOLD, True, first=True)
 
         has_pic = False
@@ -1027,8 +1158,10 @@ def make_pptx(cid: str, msg: str) -> None:
                 except Exception:
                     pass
 
-        box_x, box_w = (Inches(6.0), Inches(6.6)) if (has_pic and ppt_chart_path and idx == max(2, len(slides_list) - 1)) else (
-            (Inches(5.4), Inches(7.1)) if has_pic else (Inches(1.0), Inches(11.3))
+        box_x, box_w = (
+            (Inches(6.0), Inches(6.6))
+            if (has_pic and ppt_chart_path and idx == max(2, len(slides_list) - 1))
+            else ((Inches(5.4), Inches(7.1)) if has_pic else (Inches(1.0), Inches(11.3)))
         )
         btf = s.shapes.add_textbox(box_x, Inches(1.8), box_w, Inches(4.8)).text_frame
         btf.word_wrap = True
@@ -1050,7 +1183,8 @@ def make_pptx(cid: str, msg: str) -> None:
         f"📽️ تم تصميم العرض التقديمي المتحرك المدعوم بالشعارات والصور: *{title}*",
     )
     BUS.publish("office.pptx_exported", {"cid": cid, "title": title})
-    _drop(path, *temp_imgs, *(logos or []))
+    tmp_logos = [lp for lp in (logos or []) if lp.startswith("/tmp/")]
+    _drop(path, *temp_imgs, *tmp_logos)
     del prs
     gc.collect()
 
@@ -1127,8 +1261,3 @@ def make_powerbi_kit(cid: str, msg: str) -> None:
         "هندسة البيانات ومعادلات DAX",
         sections,
         _detect_font(msg),
-        f"📈 تم إعداد دليل Power BI ومعادلات DAX لـ: *{title}*",
-        "office.powerbi_kit_exported",
-        with_cover=True,
-        logos=logos,
-    )

@@ -50,15 +50,15 @@ MODE_ROUTING: dict[str, list[str]] = {
     "agent_fast": ["groq_fast", "samba", "cloudflare", "openrouter"],
     "fast": ["groq_fast", "samba", "cloudflare", "openrouter"],
     "agent_deep": ["gemini_deep", "groq", "samba", "cohere", "openrouter"],
-    "arabic": ["gemini_deep", "cohere", "groq", "samba", "openrouter"],
+    "arabic": ["groq", "gemini_deep", "cohere", "samba", "openrouter"],
     "general": ["groq", "gemini", "samba", "cohere", "openrouter"],
-    "reasoning": ["gemini_deep", "groq", "samba", "cohere", "openrouter"],
+    "reasoning": ["groq", "gemini_deep", "samba", "cohere", "openrouter"],
     "coding": ["gemini_deep", "groq", "samba", "openrouter"],
     "office": ["groq", "gemini_deep", "samba", "cohere", "openrouter"],
 }
 
-GEMINI_FAST_MODELS = ("gemini-2.5-flash", "gemini-2.5-flash-lite")
-GEMINI_DEEP_MODELS = ("gemini-2.5-pro", "gemini-2.5-flash")
+GEMINI_FAST_MODELS = ("gemini-3.5-flash-lite", "gemini-4-hydrogen")
+GEMINI_DEEP_MODELS = ("gemini-3.8-flash", "gemini-4-neon")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
     "groq_fast": (URLS["groq_chat"], "openai/gpt-oss-20b"),
@@ -109,6 +109,8 @@ def _set_disk_cache(key: str, value: str) -> None:
         DISK_CACHE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
+
+
 def _sanitize_output(text: str, user_prompt: str) -> str:
     if not text:
         return text
@@ -131,8 +133,6 @@ def _notify_key_depleted(tag: str, detail: str) -> None:
     if owner:
         msg = f"⚠️ *تنبيه نفاذ الرصيد:*\nالمفتاح `{tag}` انتهى رصيده أو توقف ({detail})، وتم التحويل للمفتاح الاحتياطي تلقائياً."
         send_msg(owner, msg)
-
-
 def get_green_instances() -> list[tuple[str, str]]:
     instances: list[tuple[str, str]] = []
     seen_ids: set[str] = set()
@@ -218,11 +218,11 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
             continue
 
     return None
+
+
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     return [{"role": "system", "content": full_sys}, {"role": "user", "content": prompt}]
-
-
 def _post(
     url: str,
     payload: dict[str, Any],
@@ -307,7 +307,6 @@ def _ask_gemini(
             time.sleep(0.8)
     return None, last_status
 
-
 def _ask_cohere(
     key: str,
     prompt: str,
@@ -338,6 +337,7 @@ def _ask_cohere(
     except (TypeError, AttributeError):
         pass
     return None, status
+
 
 def _ask_cloudflare(prompt: str, system: str, temp: float, timeout: int = FAST_TIMEOUT) -> Optional[str]:
     if not CF_ACCOUNT or not CF_TOKEN or not URLS.get("cloudflare"):
@@ -397,8 +397,6 @@ def _call_provider(
         if idx < len(keys) - 1:
             time.sleep(0.4)
     return None
-
-
 def ai_ask(
     prompt: str,
     system: str = "",
@@ -517,8 +515,6 @@ def check_providers_health() -> dict[str, bool]:
         "supabase": bool(SB_URL and SB_KEY),
         "green_api": bool(get_green_instances()),
     }
-
-
 def _ping_single_key(item: tuple[str, int, str]) -> str:
     provider, idx, k = item
     masked = f"{k[:6]}...{k[-4:]}" if len(k) > 10 else "***"
@@ -534,7 +530,7 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
             return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "gemini":
-            r = SESSION.get(f"{URLS['gemini']}gemini-2.5-flash?key={k}", timeout=8)
+            r = SESSION.get(f"{URLS['gemini']}gemini-3.5-flash-lite?key={k}", timeout=8)
             return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"✨ Gemini #{idx} (`{masked}`): ❌ ({r.status_code})"
 
         if provider == "groq":
@@ -551,6 +547,7 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
     except Exception:
         return f"⚠️ {provider} #{idx} (`{masked}`): تعذر الاتصال"
     return ""
+
 
 def inspect_api_keys_report() -> str:
     try:
@@ -589,4 +586,3 @@ def inspect_api_keys_report() -> str:
         return "\n".join(lines)
     except Exception as exc:
         return f"⚠️ حدث خطأ أثناء الفحص: {exc}"
-

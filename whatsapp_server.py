@@ -580,6 +580,11 @@ def green_api_webhook():
     sender = sender_data.get("sender", "")
     sname = sender_data.get("senderName", "User")
 
+    # حظر أي رسالة صادرة في محادثات خاصة مع الآخرين (يسمح فقط بمحادثتك مع نفسك أو القروب المعتمد)
+    if wh_type == "outgoingMessageReceived":
+        if "@g.us" not in cid and not _match_phone(_digits(cid), OWNER_PHONE):
+            return jsonify({"status": "ignored_outgoing_chat"}), 200
+
     if not sender and "@g.us" not in cid:
         sender = cid
 

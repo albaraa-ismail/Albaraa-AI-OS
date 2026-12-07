@@ -49,6 +49,7 @@ def search_web(query: str, max_results: int = 4) -> list[dict[str, Any]]:
 
 def fetch_real_logos(prompt: str) -> list[bytes]:
     """جلب الشعارات الرسمية من مكتبة Supabase أولاً ثم Wikimedia والويب مع استبعاد أيقونات التواصل."""
+    entities: list[str] = [o for o in ("المؤسسة العامة للتدريب التقني والمهني", "أكاديمية التعلم", "رؤية 2030") if o in prompt]
     res = (
         ai_ask_json(
             "استخرج أسماء الجهات الرسمية أو الجامعات أو الأكاديميات المذكورة في الطلب (بحد أقصى 3، الاسم العربي الصافي للجهة الرئيسية فقط). "
@@ -57,7 +58,10 @@ def fetch_real_logos(prompt: str) -> list[bytes]:
         )
         or {}
     )
-    entities = [str(x).strip() for x in res.get("entities", []) if isinstance(x, str) and x.strip()][:3]
+    if isinstance(res, dict):
+        entities.extend([str(x).strip() for x in res.get("entities", []) if isinstance(x, str) and x.strip() and str(x).strip() not in entities])
+    entities = entities[:3]
+
     logos: list[bytes] = []
     seen_hashes: set[int] = set()
     banned_domains = ("instagram", "twitter", "x.com", "facebook", "linkedin", "youtube", "tiktok", "snapchat")

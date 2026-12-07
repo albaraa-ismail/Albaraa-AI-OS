@@ -73,27 +73,12 @@ def _detect_font(msg: str) -> str:
 
 def _extract_and_fetch_logos(msg: str, max_logos: int = 3) -> list[str]:
     from multimodal.media_maker import fetch_dynamic_logo
+    entities: list[str] = [o for o in ("المؤسسة العامة للتدريب التقني والمهني", "أكاديمية التعلم", "رؤية 2030") if o in msg]
+    res = ai_ask_json(f"استخرج أسماء الجهات الرسمية من: {msg}\nJSON فقط: {{\"entities\": []}}", mode="fast")
+    if isinstance(res, dict):
+        entities.extend([str(e).strip() for e in res.get("entities", []) if str(e).strip() not in entities])
+    return list(dict.fromkeys(p for ent in entities[:max_logos] if (p := fetch_dynamic_logo(ent)) and os.path.exists(p)))
 
-    entities_data = ai_ask_json(
-        f"النص: {msg}\n"
-        "استخرج أسماء الجهات الرسمية أو الوزارات أو الجامعات أو الأكاديميات فقط (تجاهل أسماء البرمجيات والشركات التقنية مثل Python, WhatsApp, Gemini, Groq, Supabase, Word, Excel, GitHub, LinkedIn). "
-        "اكتب الاسم العربي الرسمي المختصر للجهة الرئيسية فقط بدون دمج الإنجليزية وبدون إدارات فرعية مكررة (مثال: المؤسسة العامة للتدريب التقني والمهني، أكاديمية التعلم). "
-        'أرجع JSON فقط: {"entities": ["الجهة 1", "الجهة 2"]}. إذا لم تذكر أي جهة رسمية أرجع قائمة فارغة.',
-        "خبير استخراج كيانات مؤسسية.",
-        mode="fast",
-    )
-    entities = entities_data.get("entities", []) if isinstance(entities_data, dict) else []
-    logos: list[str] = []
-    seen_paths: set[str] = set()
-    for ent in entities[:max_logos]:
-        clean_ent = str(ent).strip()
-        if not clean_ent:
-            continue
-        path = fetch_dynamic_logo(clean_ent)
-        if path and os.path.exists(path) and path not in seen_paths:
-            seen_paths.add(path)
-            logos.append(path)
-    return logos
 
 
 def _fetch_real_academic_refs(topic: str, limit: int = 10) -> tuple[str, str]:
@@ -565,9 +550,9 @@ def make_word(cid: str, msg: str) -> None:
 
         full_plan = [
             ("الإهداء والسيرة الذاتية", True, "اكتب صفحة إهداء أكاديمية راقية تليها سيرة ذاتية مختصرة للمتدرب بناءً على البيانات والتخصص المذكورين في الطلب فقط دون اختلاق شهادات أو خبرات أو تواريخ غير مذكورة."),
-            ("شكر وتقدير", True, "اكتب صفحة شكر وتقدير رسمية للجهات العلمية والتدريبية والمشرفين المذكورين في الطلب."),
+            ("شكر وتقدير", True, "اكتب صفحة شكر وتقدير رسمية بلسان المتدرب الباحث موجهاً الشكر للمؤسسة العامة للتدريب التقني والمهني وإدارة أكاديمية التعلم وأعضاء هيئة التدريب المذكورين في الطلب (وليس العكس)."),
             ("فهرس المحتويات", True, ""),
-            ("ملخص البحث", True, "اكتب ملخصاً علمياً شاملاً للبحث (400-500 كلمة) يوضح خلفية الدراسة، مشكلتها، منهجيتها، وأبرز النتائج المتوقعة."),
+            ("ملخص البحث", True, "اكتب ملخصاً علمياً شاملاً (400-500 كلمة) يوضح أن المتدرب قام بتصميم وبناء منظومة Albaraa-AI-OS وطبقاتها الست كمشروع تخرج تطبيقي متكامل، مبيناً خلفيتها وأهدافها ومنهجيتها وأبرز نتائجها."),
             ("الفصل الأول: الإطار العام للبحث — أولاً: مقدمة البحث", True, "اكتب مقدمة أكاديمية موسعة ومعمقة حول موضوع البحث وأهميته العلمية والعملية (لا تقل عن 900 كلمة)."),
             ("ثانياً: مشكلة البحث وتساؤلاته", False, "صغ مشكلة البحث بأسلوب علمي دقيق، وحدد السؤال الرئيس والأسئلة الفرعية والفرضيات البحثية بالتفصيل (700 كلمة)."),
             ("ثالثاً: أهمية البحث", False, "فصّل الأهمية النظرية والتطبيقية للبحث على مستوى التخصص، والمنشأة، وسوق العمل السعودي ورؤية 2030 (600 كلمة)."),
@@ -581,6 +566,7 @@ def make_word(cid: str, msg: str) -> None:
             ("ثالثاً: قائمة المراجع والمصادر (APA)", True, f"رتب قائمة المراجع بنظام APA 7th بدقة عالية مستعيناً بهذه المراجع الحقيقية الموثقة مع إضافة مراجع عربية أكاديمية رصينة في مجال الذكاء الاصطناعي والتحول الرقمي:\n{real_refs}"),
             ("رابعاً: الملاحق (نموذج التقييم والجداول التحليلية)", True, "صمم بطاقة تقييم تقني وعلمي متكاملة مكونة من 15 معياراً مقسمة على 3 محاور بمقياس ليكرت الخماسي لقياس كفاءة الأتمتة وجودة المخرجات وسهولة الاستخدام."),
         ]
+
 
         plan = full_plan[:4] if is_partial_custom else full_plan
 

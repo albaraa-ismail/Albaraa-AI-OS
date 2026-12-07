@@ -32,7 +32,10 @@ from core.failover_cache import FAILOVER, SMART_CACHE
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; AlbaraaTechCopilot/3.0)"})
-DEFAULT_TIMEOUT = 30
+
+FAST_TIMEOUT = 25
+DEEP_TIMEOUT = 65
+DEEP_MODES = {"office", "reasoning", "coding", "agent_deep", "arabic"}
 
 GEMINI_BASE_URL = URLS["gemini"]
 GEM_KEY = next(iter(GEM_KEYS), "")
@@ -54,8 +57,8 @@ MODE_ROUTING: dict[str, list[str]] = {
     "office": ["groq", "gemini_deep", "samba", "cohere", "openrouter"],
 }
 
-GEMINI_FAST_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
-GEMINI_DEEP_MODELS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+GEMINI_FAST_MODELS = ("gemini-2.5-flash", "gemini-2.5-flash-lite")
+GEMINI_DEEP_MODELS = ("gemini-2.5-pro", "gemini-2.5-flash")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
     "groq_fast": (URLS["groq_chat"], "openai/gpt-oss-20b"),
@@ -80,6 +83,8 @@ NO_BRANDING_RULE = (
     "2. في الأبحاث والتقارير، يُمنع تكرار اسم الباحث أو الجهة داخل الفقرات؛ يُذكر في الغلاف والمقدمة فقط، ويُستخدم أسلوب الغائب العلمي في بقية المتن.\n"
     "3. اكتب المحتوى مباشرة بأسلوب علمي رصين ومفصل دون مقدمات إنشائية أو عبارات افتراضية."
 )
+
+
 def _disk_cache_key(prompt: str, system: str, mode: str) -> str:
     raw = f"{mode}:{system}:{prompt}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
@@ -104,8 +109,6 @@ def _set_disk_cache(key: str, value: str) -> None:
         DISK_CACHE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
-
-
 def _sanitize_output(text: str, user_prompt: str) -> str:
     if not text:
         return text
@@ -148,6 +151,8 @@ def get_green_instances() -> list[tuple[str, str]]:
             instances.append((gid, gtok))
             seen_ids.add(gid)
     return instances
+
+
 def _build_green_url(base: str, gid: str, gtok: str, endpoint: str) -> str:
     clean_base = base.rstrip("/")
     if "waInstance" in clean_base:
@@ -213,18 +218,20 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
             continue
 
     return None
-
-
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     return [{"role": "system", "content": full_sys}, {"role": "user", "content": prompt}]
 
 
 def _post(
-    url: str, payload: dict[str, Any], headers: Optional[dict[str, str]] = None, tag: str = ""
+    url: str,
+    payload: dict[str, Any],
+    headers: Optional[dict[str, str]] = None,
+    tag: str = "",
+    timeout: int = FAST_TIMEOUT,
 ) -> tuple[Optional[dict[str, Any]], int]:
     try:
-        res = SESSION.post(url, headers=headers or {"Content-Type": "application/json"}, json=payload, timeout=DEFAULT_TIMEOUT)
+        res = SESSION.post(url, headers=headers or {"Content-Type": "application/json"}, json=payload, timeout=timeout)
         if res.status_code == 200:
             return res.json(), 200
         print(f"API Err [{tag}]: {res.status_code} - {res.text[:120]}", flush=True)
@@ -232,8 +239,16 @@ def _post(
     except Exception as exc:
         print(f"Conn Err [{tag}]: {exc}", flush=True)
         return None, 0
+
+
 def _ask_openai_compat(
-    provider: str, key: str, prompt: str, system: str, temp: float, max_tokens: int
+    provider: str,
+    key: str,
+    prompt: str,
+    system: str,
+    temp: float,
+    max_tokens: int,
+    timeout: int = FAST_TIMEOUT,
 ) -> tuple[Optional[str], int]:
     url, model = OPENAI_COMPAT[provider]
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -241,7 +256,7 @@ def _ask_openai_compat(
         headers["HTTP-Referer"] = "https://onrender.com"
         headers["X-Title"] = "ResearchEngine"
     payload = {"model": model, "messages": _messages(prompt, system), "temperature": temp, "max_tokens": min(max_tokens, 32768)}
-    data, status = _post(url, payload, headers, provider)
+    data, status = _post(url, payload, headers, provider, timeout=timeout)
     try:
         choices = (data or {}).get("choices") or []
         first_choice = next(iter(choices), {})
@@ -254,7 +269,13 @@ def _ask_openai_compat(
 
 
 def _ask_gemini(
-    key: str, prompt: str, system: str, temp: float, max_tokens: int, deep: bool = False
+    key: str,
+    prompt: str,
+    system: str,
+    temp: float,
+    max_tokens: int,
+    deep: bool = False,
+    timeout: int = FAST_TIMEOUT,
 ) -> tuple[Optional[str], int]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     payload: dict[str, Any] = {
@@ -265,7 +286,12 @@ def _ask_gemini(
     models = GEMINI_DEEP_MODELS if deep else GEMINI_FAST_MODELS
     last_status = 0
     for model in models:
-        data, status = _post(f"{URLS['gemini']}{model}:generateContent?key={key}", payload, tag=f"gemini:{model}")
+        data, status = _post(
+            f"{URLS['gemini']}{model}:generateContent?key={key}",
+            payload,
+            tag=f"gemini:{model}",
+            timeout=timeout,
+        )
         last_status = status
         try:
             candidates = (data or {}).get("candidates") or []
@@ -282,7 +308,14 @@ def _ask_gemini(
     return None, last_status
 
 
-def _ask_cohere(key: str, prompt: str, system: str, temp: float, max_tokens: int) -> tuple[Optional[str], int]:
+def _ask_cohere(
+    key: str,
+    prompt: str,
+    system: str,
+    temp: float,
+    max_tokens: int,
+    timeout: int = FAST_TIMEOUT,
+) -> tuple[Optional[str], int]:
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     payload = {
         "model": "command-a-03-2025",
@@ -290,7 +323,7 @@ def _ask_cohere(key: str, prompt: str, system: str, temp: float, max_tokens: int
         "temperature": temp,
         "max_tokens": min(max_tokens, 8192),
     }
-    data, status = _post(URLS["cohere"], payload, headers, "cohere")
+    data, status = _post(URLS["cohere"], payload, headers, "cohere", timeout=timeout)
     try:
         content = (data or {}).get("message", {}).get("content")
         if isinstance(content, list):
@@ -306,20 +339,34 @@ def _ask_cohere(key: str, prompt: str, system: str, temp: float, max_tokens: int
         pass
     return None, status
 
-
-def _ask_cloudflare(prompt: str, system: str, temp: float) -> Optional[str]:
+def _ask_cloudflare(prompt: str, system: str, temp: float, timeout: int = FAST_TIMEOUT) -> Optional[str]:
     if not CF_ACCOUNT or not CF_TOKEN or not URLS.get("cloudflare"):
         return None
     headers = {"Authorization": f"Bearer {CF_TOKEN}", "Content-Type": "application/json"}
-    data, _ = _post(URLS["cloudflare"], {"messages": _messages(prompt, system), "temperature": temp}, headers, "cloudflare")
+    data, _ = _post(
+        URLS["cloudflare"],
+        {"messages": _messages(prompt, system), "temperature": temp},
+        headers,
+        "cloudflare",
+        timeout=timeout,
+    )
     try:
         resp = (data or {}).get("result", {}).get("response")
         return resp.strip() if isinstance(resp, str) and resp.strip() else None
     except AttributeError:
         return None
-def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tokens: int) -> Optional[str]:
+
+
+def _call_provider(
+    provider: str,
+    prompt: str,
+    system: str,
+    temp: float,
+    max_tokens: int,
+    timeout: int = FAST_TIMEOUT,
+) -> Optional[str]:
     if provider == "cloudflare":
-        return _ask_cloudflare(prompt, system, temp)
+        return _ask_cloudflare(prompt, system, temp, timeout=timeout)
 
     keys = _rotated(KEY_POOLS.get(provider, []))
     for idx, key in enumerate(keys):
@@ -328,13 +375,13 @@ def _call_provider(provider: str, prompt: str, system: str, temp: float, max_tok
             continue
 
         if provider in OPENAI_COMPAT:
-            res, status = _ask_openai_compat(provider, key, prompt, system, temp, max_tokens)
+            res, status = _ask_openai_compat(provider, key, prompt, system, temp, max_tokens, timeout=timeout)
         elif provider == "gemini_deep":
-            res, status = _ask_gemini(key, prompt, system, temp, max_tokens, deep=True)
+            res, status = _ask_gemini(key, prompt, system, temp, max_tokens, deep=True, timeout=timeout)
         elif provider == "gemini":
-            res, status = _ask_gemini(key, prompt, system, temp, max_tokens, deep=False)
+            res, status = _ask_gemini(key, prompt, system, temp, max_tokens, deep=False, timeout=timeout)
         elif provider == "cohere":
-            res, status = _ask_cohere(key, prompt, system, temp, max_tokens)
+            res, status = _ask_cohere(key, prompt, system, temp, max_tokens, timeout=timeout)
         else:
             res, status = None, 0
 
@@ -373,9 +420,10 @@ def ai_ask(
         if cached:
             return _sanitize_output(cached, prompt)
 
+    req_timeout = DEEP_TIMEOUT if mode in DEEP_MODES else FAST_TIMEOUT
     providers = MODE_ROUTING.get(mode, MODE_ROUTING["general"])
     for provider in providers:
-        reply = _call_provider(provider, prompt, system, temperature, max_tokens)
+        reply = _call_provider(provider, prompt, system, temperature, max_tokens, timeout=req_timeout)
         if reply:
             clean_reply = _sanitize_output(reply, prompt)
             if dev_mode:
@@ -397,6 +445,7 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
         "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": mime_type, "data": b64_data}}]}],
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
     }
+
     if system:
         payload["systemInstruction"] = {"parts": [{"text": system}]}
 
@@ -416,6 +465,8 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
             if status in (429, 503):
                 time.sleep(1.0)
     return None
+
+
 def ai_generate_image(prompt: str) -> Optional[bytes]:
     if any(k in prompt.lower() for k in ("بحث", "دراسة", "تقرير", "غلاف", "research", "report", "cover")):
         return None
@@ -483,7 +534,7 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
             return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "gemini":
-            r = SESSION.get(f"{URLS['gemini']}gemini-3.5-flash-lite?key={k}", timeout=8)
+            r = SESSION.get(f"{URLS['gemini']}gemini-2.5-flash?key={k}", timeout=8)
             return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"✨ Gemini #{idx} (`{masked}`): ❌ ({r.status_code})"
 
         if provider == "groq":
@@ -500,7 +551,6 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
     except Exception:
         return f"⚠️ {provider} #{idx} (`{masked}`): تعذر الاتصال"
     return ""
-
 
 def inspect_api_keys_report() -> str:
     try:
@@ -539,3 +589,4 @@ def inspect_api_keys_report() -> str:
         return "\n".join(lines)
     except Exception as exc:
         return f"⚠️ حدث خطأ أثناء الفحص: {exc}"
+

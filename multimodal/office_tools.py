@@ -791,7 +791,7 @@ def make_word(cid: str, msg: str) -> None:
                 max_tokens=8192,
                 use_cache=False,
             )
-                        cleaned_lines: list[str] = []
+            cleaned_lines: list[str] = []
             for raw_l in body.split("\n"):
                 norm_l = re.sub(r"\s+", " ", raw_l).strip()
                 if len(norm_l) not in range(56) and not norm_l.startswith("|"):

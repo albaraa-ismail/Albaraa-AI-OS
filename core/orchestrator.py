@@ -39,9 +39,15 @@ class ChiefOrchestrator:
         AUDIT_LEDGER.append(cid, event, meta)
         return reply
 
-    def _compress_context(self, text: str, max_chars: int = 1600) -> str:
+    def _compress_context(self, text: str, max_chars: int = 1800) -> str:
         clean = (text or "").strip()
         return clean if len(clean) <= max_chars else clean[:max_chars] + "\n...[تم ضغط السياق لحفظ الموارد]"
+
+    def _enrich_doc_prompt(self, tenant_id: str, prompt: str) -> str:
+        hist = get_context(tenant_id, prompt)
+        if not hist:
+            return prompt
+        return f"{prompt}\n\nسياق المحادثات السابقة:\n{self._compress_context(hist, 1800)}"
 
     def _extract_search_query(self, text: str) -> str:
         clean = " ".join((text or "").split())
@@ -67,19 +73,19 @@ class ChiefOrchestrator:
     def build_execution_plan(self, goal: str, intent: str, research_brief: str = "") -> str:
         sys_prompt = (
             "أنت المنسق التنفيذي الأعلى (Chief Planner) في منظومة Albaraa-AI-OS. "
-            "حلل الهدف وبيانات البحث، وضع خطة عمل تنفيذية من 3 إلى 4 خطوات دقيقة تواكب متطلبات السوق السعودي دون أي مقدمات."
+            "حلل الهدف وبيانات البحث، وضع خطة عمل تنفيذية من 3 إلى 4 خطوات دقيقة ومحددة تواكب متطلبات السوق السعودي دون أي مقدمات."
         )
         body = f"النية: {intent}\nالهدف: {goal}"
         if research_brief:
-            body += f"\n\nمخرجات الوكيل الباحث:\n{self._compress_context(research_brief, 1200)}"
-        return ai_ask(body, sys_prompt, temperature=0.2, mode="agent_fast", max_tokens=600)
+            body += f"\n\nمخرجات الوكيل الباحث:\n{self._compress_context(research_brief, 1400)}"
+        return ai_ask(body, sys_prompt, temperature=0.2, mode="agent_fast", max_tokens=650)
 
     def _auto_produce_deliverables(self, cid: str, requirements: str, plan_or_answer: str) -> list[str]:
         judge_prompt = (
             "حلل المتطلبات التالية وحدد جميع الملفات أو الأنظمة الملموسة المطلوب تسليمها في المشروع.\n"
             "اختر من القائمة فقط: word, excel, pptx, pdf, dashboard\n"
             'أرجع JSON فقط بهذا الشكل: {"deliverables": ["word", ...], "topic": "عنوان المشروع المختصر"}\n\n'
-            f"المتطلبات:\n{self._compress_context(requirements, 1500)}"
+            f"المتطلبات:\n{self._compress_context(requirements, 1800)}"
         )
         decision = ai_ask_json(judge_prompt, "أنت مدير مشاريع تقني تحدد مخرجات التسليم بدقة.", mode="agent_fast")
         items = decision.get("deliverables") if isinstance(decision, dict) else []
@@ -87,7 +93,7 @@ class ChiefOrchestrator:
         if not isinstance(items, list) or not items:
             return []
 
-        rich_task = f"{topic}\n\nالمتطلبات والتفاصيل المعتمدة:\n{self._compress_context(plan_or_answer, 2200)}"
+        rich_task = f"{topic}\n\nالمتطلبات والتفاصيل المعتمدة:\n{self._compress_context(plan_or_answer, 4500)}"
         produced: list[str] = []
         builders = {
             "word": ("مستند Word", lambda: make_word(cid, rich_task)),
@@ -103,9 +109,10 @@ class ChiefOrchestrator:
                 time.sleep(1.5)
                 produced.append(label)
         return produced
+
     def _run_collaborative_pipeline(self, normalized: str, intent: str, chosen_agent: str, memory_ctx: str) -> tuple[str, list[str]]:
         active_agents: list[str] = []
-        compact_mem = self._compress_context(memory_ctx, 1400)
+        compact_mem = self._compress_context(memory_ctx, 1600)
         research_findings = ""
 
         if self._needs_market_research(normalized, intent) or chosen_agent == "research":
@@ -183,19 +190,39 @@ class ChiefOrchestrator:
 
             if notify_whatsapp:
                 raw_norm = PII_MASKER.unmask(normalized, pii_map)
+                full_task = self._enrich_doc_prompt(session["tenant_id"], raw_norm)
+
                 if any(k in low_norm for k in ("لوحة تحكم", "لوحة بيانات", "لوحه تحكم", "داشبورد", "dashboard")):
-                    make_live_powerbi(cid, raw_norm)
+                    make_live_powerbi(cid, full_task)
                     elapsed = time.time() - t0
+                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إنشاء لوحة التحكم التفاعلية الحية.")
                     log_kpi(session["role"], "orchestrator:live_dashboard", elapsed, "dashboard")
                     MONITOR.record_end("chief_orchestrator", elapsed, success=True)
                     return "✅ تم إنشاء لوحة التحكم التفاعلية الحية وإرسال رابطها."
-                if any(k in low_norm for k in ("ملف وورد", "وثيقة وورد", "word", "بحث تدريب", "بحث بديل")):
-                    make_word(cid, raw_norm)
+
+                if any(k in low_norm for k in ("عرض تقديمي", "عرض بوربوينت", "بوربوينت", "pptx", "شرائح عرض")):
+                    make_pptx(cid, full_task)
                     elapsed = time.time() - t0
+                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم تصميم العرض التقديمي الاحترافي وإرساله.")
+                    log_kpi(session["role"], "orchestrator:pptx_deck", elapsed, "pptx")
+                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
+                    return "✅ تم تصميم العرض التقديمي وإرساله بنجاح."
+
+                if any(k in low_norm for k in ("ملف اكسل", "ملف إكسل", "جدول اكسل", "excel", "xlsx")):
+                    make_excel(cid, full_task)
+                    elapsed = time.time() - t0
+                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إعداد ملف Excel ولوحة المؤشرات وإرساله.")
+                    log_kpi(session["role"], "orchestrator:excel_sheet", elapsed, "excel")
+                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
+                    return "✅ تم إعداد ملف Excel ولوحة المؤشرات وإرساله بنجاح."
+
+                if any(k in low_norm for k in ("ملف وورد", "وثيقة وورد", "word", "بحث تدريب", "بحث بديل", "بحث تخرج", "مشروع تخرج")):
+                    make_word(cid, full_task)
+                    elapsed = time.time() - t0
+                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إنشاء مستند Word المعتمد وإرساله.")
                     log_kpi(session["role"], "orchestrator:word_doc", elapsed, "word")
                     MONITOR.record_end("chief_orchestrator", elapsed, success=True)
                     return "✅ تم إنشاء مستند Word وإرساله بنجاح."
-
             ml_pred = INTENT_CLASSIFIER.predict(normalized)
             intent = ml_pred.get("intent", "general")
             if ml_pred.get("is_anomaly"):
@@ -216,7 +243,8 @@ class ChiefOrchestrator:
             RL_ROUTER.update_reward(intent, chosen_agent, reward)
 
             agents_chain = " → ".join(active_agents) if active_agents else chosen_agent
-            save_memory(session["tenant_id"], session["role"], sname, masked_msg, PII_MASKER.mask(final_answer))
+            masked_reply, _ = PII_MASKER.mask(final_answer)
+            save_memory(session["tenant_id"], session["role"], sname, masked_msg, masked_reply)
             log_kpi(session["role"], f"agents:{agents_chain}", elapsed, intent)
             AUDIT_LEDGER.append(session["tenant_id"], "AGENTS_COMPLETED", {"chain": agents_chain, "sec": round(elapsed, 2)})
             MONITOR.record_end("chief_orchestrator", elapsed, success=True)

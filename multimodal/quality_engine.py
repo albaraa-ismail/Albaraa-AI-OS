@@ -318,9 +318,28 @@ def fetch_wikimedia_logo(entity_name: str) -> Optional[bytes]:
     """جلب الشعار الرسمي للجهة من Wikimedia API الموثوقة دون حظر."""
     try:
         en_name = ai_ask(entity_name, "Translate this organization name to English only:", mode="fast").strip()
-        search_term = en_name if (en_name and len(en_name)  str:
+        search_term = en_name if (en_name and 60 >= len(en_name) >= 2) else entity_name
+        resp = requests.get(
+            "https://wikimedia.org",
+            params={"action": "query", "generator": "search", "gsrsearch": f"{search_term} logo", "gsrnamespace": 6, "gsrlimit": 4, "prop": "imageinfo", "iiprop": "url", "format": "json"},
+            headers={"User-Agent": "AlbaraaAIOS/1.0"},
+            timeout=6,
+        )
+        pages = resp.json().get("query", {}).get("pages", {})
+        for page in pages.values():
+            url = next(iter(page.get("imageinfo", [])), {}).get("url", "")
+            if url.lower().endswith((".png", ".jpg", ".jpeg")):
+                img = requests.get(url, headers={"User-Agent": "AlbaraaAIOS/1.0"}, timeout=6)
+                if img.status_code == 200 and 2_000_000 >= len(img.content) >= 2000:
+                    return img.content
+    except Exception:
+        pass
+    return None
+
+
+def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
     """توليد مخطط معماري هندسي عربي احترافي للطبقات الست لمنظومة Albaraa-AI-OS."""
-    from matplotlib.patches import FancyBboxPatch
+
 
     layers = [
         ("1. طبقة القنوات والروبوتية (channels/)", "#0B192C"),

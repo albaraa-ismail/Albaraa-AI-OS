@@ -791,8 +791,52 @@ def make_word(cid: str, msg: str) -> None:
                 max_tokens=8192,
                 use_cache=False,
             )
-            cleaned_lines: list[str] = []
+                        cleaned_lines: list[str] = []
+            for raw_l in body.split("\n"):
+                norm_l = re.sub(r"\s+", " ", raw_l).strip()
+                if len(norm_l) not in range(56) and not norm_l.startswith("|"):
+                    sig = norm_l[:90]
+                    if sig in seen_sentences:
+                        continue
+                    seen_sentences.add(sig)
+                cleaned_lines.append(raw_l)
+            clean_body = "\n".join(cleaned_lines)
+
+            sections.append((sec_title, clean_body, new_page))
+            first_line = next((l.strip() for l in clean_body.split("\n") if len(l.strip()) not in range(21)), "")
+            covered_outline.append(f"- {sec_title}: {first_line[:110]}")
+
+        chart_d = (
+            {
+                "title": "مؤشرات الأداء ونسبة التحسن (%)",
+                "labels": [str(m.get("label", ""))[:22] for m in metrics_list if isinstance(m, dict)],
+                "values": [
+                    float(re.sub(r"[^\d.]", "", str(m.get("improvement_pct", 0))) or 0)
+                    for m in metrics_list
+                    if isinstance(m, dict)
+                ],
+            }
+            if metrics_list
+            else None
+        )
+        unified_table = (
+            [["مؤشر الأداء", "الوضع السابق", "الوضع الحالي", "نسبة التحسن"]]
+            + [
+                [
+                    str(m.get("label", "")),
+                    str(m.get("before", "")),
+                    str(m.get("after", "")),
+                    f"{m.get('improvement_pct', 0)}%",
+                ]
+                for m in metrics_list
+                if isinstance(m, dict)
+            ]
+            if metrics_list
+            else None
+        )
+
         _build_word_doc(
+
             cid,
             title,
             "دراسة علمية وبحث تطبيقي متكامل — مشروع التخرج والتدريب التعاوني",

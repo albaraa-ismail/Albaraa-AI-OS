@@ -711,7 +711,7 @@ def _build_word_doc(
     _drop(path, cover, mid_img, chart_img)
     del doc
     gc.collect()
-    def _sanitize_thesis_text(text: str, sec_title: str) -> str:
+def _sanitize_thesis_text(text: str, sec_title: str) -> str:
     """ينظف النص المولد من الهلوسة البرمجية والأخطاء العلمية وتكرار الجداول والمراجع الناقصة."""
     if not text:
         return ""

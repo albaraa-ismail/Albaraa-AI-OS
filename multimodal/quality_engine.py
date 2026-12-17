@@ -169,7 +169,6 @@ def build_unified_contract(topic: str, user_prompt: str) -> dict[str, Any]:
 
 def render_arabic_chart(title: str, metrics: list[dict[str, Any]], filename: str = "unified_chart.png") -> str:
     plt.rcParams["font.sans-serif"] = ["Cairo", "Tajawal", "Amiri", "DejaVu Sans", "Arial"]
-    plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "Tahoma"]
     plt.rcParams["axes.unicode_minus"] = False
 
     labels = [ar_text(str(m.get("label", ""))) for m in metrics if isinstance(m, dict)]

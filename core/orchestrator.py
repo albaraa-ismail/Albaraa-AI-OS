@@ -278,8 +278,9 @@ class ChiefOrchestrator:
                     MONITOR.record_end("chief_orchestrator", elapsed, success=True)
                     return "✅ تم إصدار تقرير PDF الرسمي وإرساله بنجاح."
 
-                if any(k in low_norm for k in ("ملف وورد", "وثيقة وورد", "تقرير وورد", "word", "بحث تدريب", "بحث بديل", "بحث تخرج", "مشروع تخرج", "بحث علمي")):
-                    make_word(cid, full_task)
+                if any(k in low_norm for k in ("ملف وورد", "وثيقة وورد", "تقرير وورد", "word", "بحث تدريب", "بحث بديل", "بحث تخرج", "مشروع تخرج", "بحث علمي", "دراسة أكاديمية", "40 صفحة")):
+                clean_thesis_task = raw_norm if any(t in low_norm for t in ("بحث تدريب", "بحث بديل", "بحث تخرج", "مشروع تخرج", "40 صفحة")) and not raw_msg.strip().startswith("تعديل") else full_task
+                make_word(cid, clean_thesis_task)
                     elapsed = time.time() - t0
                     save_last_output(cid, "word", raw_norm, "مستند Word / بحث أكاديمي")
                     save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إنشاء مستند Word المعتمد وإرساله.")

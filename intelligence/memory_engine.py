@@ -7,6 +7,8 @@ from core.core_ai import sb
 
 _AR_NORM = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه"})
 
+# مخزن مؤقت سريع في الذاكرة لتتبع آخر مخرج لكل مستخدم لتنفيذ أمر (تعديل:)
+_LAST_OUTPUTS: dict[str, dict[str, Any]] = {}
 
 
 def _norm(text: str) -> str:
@@ -81,3 +83,33 @@ def save_memory(cid: str, role: str, sname: str, user_msg: str, ai_reply: str) -
         "is_active": True,
     }
     threading.Thread(target=sb, args=("POST", "self_learning_logs", payload), daemon=True).start()
+
+
+def save_permanent_rule(rule_text: str, role: str = "admin") -> bool:
+    """حفظ قاعدة أو ملاحظة دائمة عند بدء الرسالة بـ (قاعدة:) أو (ملاحظة:)"""
+    clean_rule = re.sub(r"^(قاعدة|ملاحظة)\s*[:：]\s*", "", str(rule_text).strip()).strip()
+    if not clean_rule:
+        return False
+    payload = {
+        "user_role": role if role in ("admin", "partner") else "admin",
+        "task_type": "permanent_rule",
+        "lesson_learned": clean_rule,
+        "is_active": True,
+    }
+    res = sb("POST", "self_learning_logs", payload)
+    return bool(res)
+
+
+def save_last_output(cid: str, task_type: str, original_prompt: str, content: str, file_path: str = "") -> None:
+    """تخزين آخر مخرج للمستخدم لدعم التعديل الفوري عند كتابة (تعديل:)"""
+    _LAST_OUTPUTS[str(cid)] = {
+        "task_type": task_type,
+        "prompt": original_prompt,
+        "content": content,
+        "file_path": file_path,
+    }
+
+
+def get_last_output(cid: str) -> dict[str, Any]:
+    """استرجاع آخر مخرج لتعديله بناءً على ملاحظة المستخدم"""
+    return _LAST_OUTPUTS.get(str(cid), {})

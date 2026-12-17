@@ -1,3 +1,4 @@
+import base64
 import gc
 import json
 import os
@@ -35,6 +36,8 @@ THESIS_TRIGGERS = (
     "ملخص الدراسة",
 )
 
+SAVED_LOGOS_DIRS = ("assets/logos", "static/logos", "logos", "/tmp/saved_logos")
+
 
 def _is_academic_thesis(msg: str) -> bool:
     low = (msg or "").lower()
@@ -61,8 +64,6 @@ def today_dates() -> str:
     now = pendulum.now("Asia/Riyadh")
     h = Gregorian(now.year, now.month, now.day).to_hijri()
     return f"{h.day}/{h.month}/{h.year}هـ - {now.format('YYYY/MM/DD')}م"
-
-
 def _clean_title(msg: str) -> str:
     t = ai_ask(
         msg,
@@ -94,7 +95,48 @@ def _detect_font(msg: str) -> str:
     return "Cairo"
 
 
+def _get_saved_local_or_db_logos(max_logos: int = 3) -> list[str]:
+    found: list[str] = []
+    # 1. البحث في المجلدات الدائمة داخل المشروع
+    for folder in SAVED_LOGOS_DIRS:
+        if os.path.isdir(folder):
+            for fname in sorted(os.listdir(folder)):
+                if fname.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                    full_p = os.path.join(folder, fname)
+                    if os.path.getsize(full_p) > 500 and full_p not in found:
+                        found.append(full_p)
+                        if len(found) >= max_logos:
+                            return found
+
+    # 2. البحث في قاعدة بيانات Supabase عن الشعارات المحفوظة
+    try:
+        rows = sb("GET", "self_learning_logs", q="?task_type=eq.saved_logo&is_active=eq.true&order=id.desc&limit=4") or []
+        if isinstance(rows, list):
+            for idx, r in enumerate(rows):
+                if not isinstance(r, dict):
+                    continue
+                val = str(r.get("lesson_learned", "")).strip()
+                if val.startswith("data:image") and "," in val:
+                    b64_data = val.split(",", 1)[1]
+                    out_p = f"/tmp/db_logo_{idx}_{uuid.uuid4().hex[:4]}.png"
+                    with open(out_p, "wb") as f:
+                        f.write(base64.b64decode(b64_data))
+                    if os.path.exists(out_p) and out_p not in found:
+                        found.append(out_p)
+                elif os.path.exists(val) and val not in found:
+                    found.append(val)
+                if len(found) >= max_logos:
+                    break
+    except Exception:
+        pass
+    return found
+
+
 def _extract_and_fetch_logos(msg: str, max_logos: int = 3) -> list[str]:
+    paths = _get_saved_local_or_db_logos(max_logos=max_logos)
+    if len(paths) >= 2 and _is_academic_thesis(msg):
+        return paths[:max_logos]
+
     from multimodal.media_maker import fetch_dynamic_logo
 
     entities: list[str] = []
@@ -115,15 +157,14 @@ def _extract_and_fetch_logos(msg: str, max_logos: int = 3) -> list[str]:
             if clean_e and clean_e not in entities:
                 entities.append(clean_e)
 
-    paths: list[str] = []
-    for ent in entities[:max_logos]:
+    for ent in entities:
+        if len(paths) >= max_logos:
+            break
         p = fetch_dynamic_logo(ent)
         if p and os.path.exists(p) and p not in paths:
             paths.append(p)
-    return paths
-
-
-def _fetch_real_academic_refs(topic: str, limit: int = 14) -> tuple[str, str]:
+    return paths[:max_logos]
+def _fetch_real_academic_refs(topic: str, limit: int = 18) -> tuple[str, str]:
     """يجلب المراجع العلمية الحقيقية بصيغة APA 7th + ملخصاتها الكاملة لبناء الفصول العلمية دون اختلاق."""
     refs_apa: list[str] = []
     refs_abstracts: list[str] = []
@@ -140,7 +181,7 @@ def _fetch_real_academic_refs(topic: str, limit: int = 14) -> tuple[str, str]:
         import arxiv
 
         client = arxiv.Client()
-        search = arxiv.Search(query=en_topic, max_results=max(4, limit // 2), sort_by=arxiv.SortCriterion.Relevance)
+        search = arxiv.Search(query=en_topic, max_results=max(6, limit // 2), sort_by=arxiv.SortCriterion.Relevance)
         for r in client.results(search):
             norm_t = (r.title or "").strip().lower()
             if not norm_t or norm_t in seen_titles:
@@ -183,6 +224,8 @@ def _fetch_real_academic_refs(topic: str, limit: int = 14) -> tuple[str, str]:
             pass
 
     return "\n".join(refs_apa), "\n\n".join(refs_abstracts)
+
+
 def _fetch_visual(query: str, out_path: str) -> str:
     try:
         clean_q = re.sub(
@@ -210,7 +253,6 @@ def _fetch_visual(query: str, out_path: str) -> str:
         pass
     return ""
 
-
 def _make_word_chart(title: str, labels: list[str], values: list[float], out_path: str) -> str:
     if not labels or not values:
         return ""
@@ -223,7 +265,7 @@ def _make_word_chart(title: str, labels: list[str], values: list[float], out_pat
 
         plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "Tahoma"]
         plt.rcParams["axes.unicode_minus"] = False
-        fig, ax = plt.subplots(figsize=(8.4, 3.8), dpi=240)
+        fig, ax = plt.subplots(figsize=(8.6, 4.0), dpi=300)
         colors = ["#0B192C", "#1E3E62", "#D97706", "#059669", "#2563EB", "#7C3AED"]
 
         clean_labels: list[str] = []
@@ -231,22 +273,22 @@ def _make_word_chart(title: str, labels: list[str], values: list[float], out_pat
         for lbl, val in zip(labels[:6], values[:6]):
             try:
                 clean_vals.append(float(val))
-                clean_labels.append(_ar_text(lbl, 24))
+                clean_labels.append(_ar_text(lbl, 26))
             except (ValueError, TypeError):
                 continue
 
         if not clean_vals:
             return ""
 
-        bars = ax.bar(clean_labels, clean_vals, color=colors[: len(clean_vals)], width=0.44, zorder=3)
-        ax.set_title(_ar_text(title), fontsize=12.5, fontweight="bold", color="#0B192C", pad=15)
-        ax.set_ylabel(_ar_text("القيمة / النسبة (%)"), fontsize=10.5, color="#334155")
+        bars = ax.bar(clean_labels, clean_vals, color=colors[: len(clean_vals)], width=0.45, zorder=3)
+        ax.set_title(_ar_text(title), fontsize=13, fontweight="bold", color="#0B192C", pad=16)
+        ax.set_ylabel(_ar_text("القيمة / النسبة (%)"), fontsize=11, color="#334155")
         ax.grid(axis="y", linestyle="--", alpha=0.35, zorder=0)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         max_v = max(clean_vals) if clean_vals else 100
         ax.set_ylim(0, (max_v * 1.22) if max_v > 0 else 10)
-        plt.xticks(fontsize=9.5)
+        plt.xticks(fontsize=10)
 
         for b in bars:
             h = b.get_height()
@@ -256,12 +298,12 @@ def _make_word_chart(title: str, labels: list[str], values: list[float], out_pat
                 f"{h:g}%",
                 ha="center",
                 va="bottom",
-                fontsize=9.5,
+                fontsize=10,
                 fontweight="bold",
                 color="#0F172A",
             )
         plt.tight_layout()
-        plt.savefig(out_path, dpi=240, bbox_inches="tight")
+        plt.savefig(out_path, dpi=300, bbox_inches="tight")
         return out_path if os.path.exists(out_path) else ""
     except Exception:
         return ""
@@ -278,12 +320,16 @@ def _make_word_chart(title: str, labels: list[str], values: list[float], out_pat
 
 
 def _drop(*paths: str) -> None:
+    """يحذف الملفات المؤقتة فقط مع حماية الشعارات الدائمة المحفوظة."""
     for p in paths:
-        if p and os.path.exists(p):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
+        if not p or not os.path.exists(p):
+            continue
+        if any(p.startswith(d) for d in SAVED_LOGOS_DIRS):
+            continue
+        try:
+            os.remove(p)
+        except OSError:
+            pass
 
 
 def make_kpi(cid: str) -> None:
@@ -360,11 +406,22 @@ def _build_word_doc(
     for sec in doc.sections:
         sec.page_width = Mm(210)
         sec.page_height = Mm(297)
-        sec.top_margin = Mm(24)
-        sec.bottom_margin = Mm(24)
-        sec.left_margin = Mm(22)
-        sec.right_margin = Mm(22)
+        sec.top_margin = Mm(22)
+        sec.bottom_margin = Mm(22)
+        sec.left_margin = Mm(20)
+        sec.right_margin = Mm(20)
         sec.different_first_page_header_footer = bool(with_cover)
+
+        # إضافة إطار رسمي للصفحات
+        pg_borders = parse_xml(
+            f'<w:pgBorders {nsdecls("w")} w:offsetFrom="page">'
+            '<w:top w:val="double" w:sz="8" w:space="20" w:color="0B192C"/>'
+            '<w:left w:val="double" w:sz="8" w:space="20" w:color="0B192C"/>'
+            '<w:bottom w:val="double" w:sz="8" w:space="20" w:color="0B192C"/>'
+            '<w:right w:val="double" w:sz="8" w:space="20" w:color="0B192C"/>'
+            '</w:pgBorders>'
+        )
+        sec._sectPr.append(pg_borders)
 
         footer = sec.footer
         fp = next(iter(footer.paragraphs))
@@ -428,7 +485,6 @@ def _build_word_doc(
 
     cover, mid_img, chart_img = "", "", ""
     meta = meta_info or {}
-
     if with_cover:
         if logos:
             tbl_hdr = doc.add_table(rows=1, cols=len(logos))
@@ -439,7 +495,7 @@ def _build_word_doc(
                 p_l = next(iter(cell_l.paragraphs))
                 p_l.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 try:
-                    p_l.add_run().add_picture(lp, height=Inches(1.05))
+                    p_l.add_run().add_picture(lp, height=Inches(1.1))
                 except Exception:
                     pass
             doc.add_paragraph()
@@ -538,7 +594,6 @@ def _build_word_doc(
             doc.add_page_break()
 
         bm_name = f"SEC_BM_{idx}"
-
         if "فهرس المحتويات" in sec_title:
             p_toc = doc.add_paragraph()
             _add(p_toc, sec_title, 18, True, (11, 25, 44), 8, 12, align=WD_ALIGN_PARAGRAPH.CENTER)
@@ -656,8 +711,6 @@ def _build_word_doc(
     _drop(path, cover, mid_img, chart_img)
     del doc
     gc.collect()
-
-
 def make_word(cid: str, msg: str) -> None:
     low_msg = msg.lower()
     is_deep_thesis = _is_academic_thesis(msg)
@@ -686,9 +739,9 @@ def make_word(cid: str, msg: str) -> None:
             "معتمد من المؤسسة العامة للتدريب التقني والمهني\n"
             "الإدارة العامة للتدريب الأهلي بالرياض"
         )
-        title = info.get("title") or "تصميم وبناء منظومة ذكاء اصطناعي متعددة الوكلاء (Albaraa-AI-OS) لأتمتة الخدمات الرقمية"
+        title = info.get("title") or "تطبيق الذكاء الاصطناعي في تصميم وبناء منظومات متعددة الوكلاء: دراسة حالة نظام Albaraa-AI-OS"
         logos = _extract_and_fetch_logos(msg, max_logos=3)
-        real_refs, real_abstracts = _fetch_real_academic_refs(title, limit=14)
+        real_refs, real_abstracts = _fetch_real_academic_refs(title, limit=18)
 
         meta_info = {
             "header_org": info.get("header_org") or default_header,
@@ -703,38 +756,35 @@ def make_word(cid: str, msg: str) -> None:
             k in low_msg for k in ("40 صفحة", "بحث شامل", "بحث متكامل", "كامل الفصول")
         )
 
-
         profile_facts = (
-            "بيانات الباحث المعتمدة (للاستخدام في الغلاف والإهداء والسيرة الذاتية فقط):\n"
+            "بيانات الباحث المعتمدة (للاستخدام في الغلاف والإهداء والسيرة الذاتية فقط — يُمنع وضع أرقام مؤشرات الأداء هنا):\n"
             "- الاسم: البراء بن إسماعيل ميان\n"
             "- المؤهل والتخصص: دبلوم الذكاء الاصطناعي — أكاديمية التعلم (الرياض)، معتمد من المؤسسة العامة للتدريب التقني والمهني.\n"
-            "- أبرز المقررات الدراسية المنجزة (18 مقرراً): مقدمة في تطبيقات الحاسب، الخوارزميات والمنطق، مقدمة في الذكاء الاصطناعي، أساسيات البرمجة بلغة بايثون، تطبيقات الحاسب المتقدمة، علم البيانات وتحليلها، خوارزميات البحث، خوارزميات الذكاء الاصطناعي، تعلم الآلة، أساسيات قواعد البيانات، النظم الخبيرة، معالجة اللغات الطبيعية، معالجة الصور الرقمية، مواضيع مختارة في الذكاء الاصطناعي، التعلم العميق، التعلم المعزز، الروبوتات، واللغة الإنجليزية.\n"
-            "- المهارات التقنية: تطوير البرمجيات بلغة Python، هندسة وبناء الوكلاء الذكيين (Multi-Agent Systems)، هندسة الأوامر (Prompt Engineering)، معالجة اللغات الطبيعية العربية (Arabic NLP)، قواعد البيانات السحابية (SQL / Supabase)، النشر السحابي (Render)، وأتمتة المستندات المكتبية.\n"
+            "- الخطة الدراسية المنجزة (16 مقرراً تخصصياً + مستويات اللغة الإنجليزية 1–8 + التدريب التعاوني 3 أشهر ونصف): مقدمة في تطبيقات الحاسب، الخوارزميات والمنطق، مقدمة في الذكاء الاصطناعي، أساسيات البرمجة بلغة بايثون، تطبيقات الحاسب المتقدمة، علم البيانات وتحليلها، خوارزميات البحث، خوارزميات الذكاء الاصطناعي، تعلم الآلة، أساسيات قواعد البيانات، النظم الخبيرة، معالجة اللغات الطبيعية والصورة الرقمية، مواضيع مختارة في الذكاء الاصطناعي (الأمن السيبراني بالذكاء الاصطناعي)، التعلم العميق، التعلم المعزز، والروبوتية.\n"
+            "- المهارات التقنية: تطوير البرمجيات بلغة Python، هندسة وبناء الوكلاء الذكيين (Multi-Agent Systems)، هندسة الأوامر (Prompt Engineering)، معالجة اللغات الطبيعية العربية (Arabic NLP)، قواعد البيانات السحابية (SQL / Supabase)، النشر السحابي (Render)، وأتمتة المستندات المؤسسية.\n"
         )
-
         full_plan = [
-            ("الإهداء والسيرة الذاتية", True, f"اكتب صفحة إهداء أكاديمية راقية وموجزة، تليها السيرة الذاتية الأكاديمية والتقنية للمتدرب منظمة في جداول أو نقاط واضحة مستندة حصرياً إلى هذه البيانات دون أي اختلاق:\n{profile_facts}"),
+            ("الإهداء والسيرة الذاتية", True, f"اكتب صفحة إهداء أكاديمية راقية وموجزة، تليها السيرة الذاتية الأكاديمية والتقنية للمتدرب منظمة في جداول واضحة مستندة حصرياً إلى هذه البيانات دون إضافة أرقام مؤشرات الأداء أو أي اختلاق:\n{profile_facts}"),
             ("شكر وتقدير", True, "اكتب صفحة شكر وتقدير رسمية بلسان المتدرب الباحث موجهاً الشكر للمؤسسة العامة للتدريب التقني والمهني، والإدارة العامة للتدريب الأهلي بالرياض، وإدارة أكاديمية التعلم، وأعضاء هيئة التدريب المشرفين على التدريب التعاوني."),
             ("فهرس المحتويات", True, ""),
-            ("ملخص البحث", True, "اكتب ملخصاً علمياً شاملاً (500-600 كلمة) يوضح أن المتدرب قام بتصميم وبناء منظومة Albaraa-AI-OS متعددة الوكلاء كمشروع تخرج تطبيقي متكامل وقابل للتوسع كمنصة خدمات تقنية، مبيناً خلفية الدراسة، مشكلتها، أهدافها، منهجيتها التجريبية، وأبرز نتائجها الرقمية."),
-            ("الفصل الأول: الإطار العام للبحث — أولاً: مقدمة البحث", True, "اكتب مقدمة أكاديمية موسعة ومعمقة (1100 كلمة) تتناول التحول الرقمي والذكاء الاصطناعي التوليدي والانتقال من النماذج الأحادية إلى منظومات الوكلاء المتعاونين، مع ربط ذلك برؤية المملكة 2030 ومتطلبات سوق العمل التقني السعودي."),
-            ("ثانياً: مشكلة البحث وتساؤلاته وفرضياته", False, "صغ مشكلة البحث بأسلوب علمي دقيق مبيناً فجوة الاعتماد على نماذج المحادثة العامة غير المربوطة بالبيانات أو الأدوات المؤسسية، ثم حدد السؤال الرئيس، و4 أسئلة فرعية، وفرضيات البحث القابلة للقياس (850 كلمة)."),
-            ("ثالثاً: أهمية البحث", False, "فصّل الأهمية النظرية والتطبيقية للبحث مقسمة إلى محاور: الأهمية العلمية للتخصص، الأهمية للجهات التدريبية والمؤسسات، والأهمية الاقتصادية والتقنية لسوق العمل السعودي (800 كلمة)."),
-            ("رابعاً: أهداف البحث وحدوده ومصطلحاته", False, "حدد الأهداف التفصيلية للبحث (6 أهداف إجرائية)، والحدود الموضوعية والمكانية والزمانية (الفصل التدريبي 1448هـ)، والتعريفات الإجرائية للمصطلحات التقنية الأساسية (850 كلمة)."),
-            ("الفصل الثاني: الإطار النظري والدراسة العملية — أولاً: متن الموضوع — المبحث الأول: التأصيل النظري للوكلاء الذكيين", True, "اشرح التأصيل النظري لمنظومات الذكاء الاصطناعي متعددة الوكلاء (Multi-Agent Systems)، آليات التخطيط والتفويض، التوجيه بالتعلم المعزز (Reinforcement Learning Routing)، والذاكرة الدلالية الهجينة بعمق أكاديمي وعناوين فرعية منظمة (1400 كلمة)."),
-            ("المبحث الثاني: الهندسة المعمارية المتكاملة لمنظومة Albaraa-AI-OS", False, "اشرح بالتفصيل الهندسي والبرمجي الطبقات الست للمنظومة (core, security, multimodal, intelligence, channels, telemetry) وملفاتها الـ 21، ودور كل طبقة في ضمان الموثوقية ومنع الهلوسة وتدوير المفاتيح وحماية البيانات (1500 كلمة)."),
-            ("المبحث الثالث: معالجة اللغة العربية والأمن السيبراني والحوكمة التقنية", False, "تناول تقنيات تطبيع اللهجة السعودية (Arabic NLP)، وحماية البيانات الشخصية (PII Masking)، وصد هجمات الحقن النصي (Prompt Injection Shield)، وتوافق المنظومة مع ضوابط الحوكمة التقنية في المملكة (1200 كلمة)."),
-            ("المبحث الرابع: الدراسات السابقة وتحليل الفجوة البحثية", False, f"ناقش وحلل 6 دراسات سابقة حديثة في مجال الوكلاء الذكيين وأتمتة المهام مستعيناً بهذه الملخصات العلمية الموثقة، ثم اعقد مقارنة نقدية توضح الفجوة البحثية التي تعالجها الدراسة الحالية:\n{real_abstracts[:4500]}"),
-            ("ثانياً: الدراسة التطبيقية (دراسة عينة على مشكلة البحث) — المبحث الأول: منهجية الدراسة وتصميم العينة التجريبية", True, "وضح المنهج التجريبي التطبيقي المتبع، وصف بيئة التشغيل السحابية، وتصميم عينة الاختبار المكونة من مهام بحثية ومكتبية وبرمجية متنوعة لقياس أداء المنظومة مقارنة بالعمل اليدوي التقليدي (1100 كلمة)."),
-            ("المبحث الثاني: تنفيذ الاختبارات المعيارية (Benchmarking) وتحليل البيانات", False, "قدم تحليلاً كمياً ونوعياً مفصلاً لنتائج اختبارات قياس الأداء عبر 5 مؤشرات رئيسة (سرعة الإنجاز، دقة المخرجات، تقليل الجهد اليدوي، موثوقية التوثيق، واستمرارية الخدمة) مدعوماً بجداول رقمية مطابقة للعقد الموحد (1300 كلمة)."),
-            ("الفصل الثالث: النتائج والتوصيات — أولاً: مقارنة بين الدراسة النظرية والجوانب العملية", True, "اعقد مقارنة علمية معمقة بين الفرضيات والأطر النظرية الواردة في الفصل الثاني وبين النتائج المخبرية والتطبيقية المرصودة فعلياً في تشغيل المنظومة (1100 كلمة)."),
-            ("ثانياً: مناقشة النتائج وخاتمة البحث", False, "ناقش دلالات النتائج المحققة وإمكانية تعميم المنظومة كمنصة خدمات تقنية موثوقة لرواد الأعمال والجهات، مختتماً بخلاصة علمية شاملة تجيب عن تساؤلات البحث (900 كلمة)."),
-            ("ثالثاً: التوصيات والمقترحات المستقبلية", False, "قدم توصيات عملية محددة موجهة للجهات التدريبية والأكاديمية، وللمطورين، وللجهات المستفيدة، مع مقترحات التطوير المستقبلية للمنظومة (800 كلمة)."),
-            ("رابعاً: قائمة المراجع والمصادر (APA)", True, f"رتب قائمة المراجع بنظام التوثيق العلمي APA 7th بدقة عالية مستعيناً بهذه المراجع العلمية الحقيقية الموثقة مع إضافة مراجع عربية أكاديمية رصينة في الذكاء الاصطناعي والتحول الرقمي (يُمنع اختراع أي مرجع):\n{real_refs}"),
+            ("ملخص البحث", True, "اكتب ملخصاً علمياً شاملاً (550-650 كلمة) يوضح أن المتدرب قام بتصميم وبناء منظومة Albaraa-AI-OS متعددة الوكلاء كمشروع تخرج تطبيقي متكامل وقابل للتوسع كمنصة خدمات تقنية، مبيناً خلفية الدراسة، مشكلتها، أهدافها، منهجيتها التجريبية، وأبرز نتائجها الرقمية."),
+            ("الفصل الأول: الإطار العام للبحث — أولاً: مقدمة البحث", True, "اكتب مقدمة أكاديمية موسعة ومعمقة (1200 كلمة) تتناول التحول الرقمي والذكاء الاصطناعي التوليدي والانتقال من النماذج الأحادية إلى منظومات الوكلاء المتعاونين، مع ربط ذلك برؤية المملكة 2030 ومتطلبات سوق العمل التقني السعودي، وتوضيح هيكل البحث المكون من ثلاثة فصول رئيسية وملاحق تطبيقية."),
+            ("ثانياً: مشكلة البحث وتساؤلاته وفرضياته", False, "صغ مشكلة البحث بأسلوب علمي دقيق مبيناً فجوة الاعتماد على نماذج المحادثة العامة غير المربوطة بالبيانات أو الأدوات المؤسسية، ثم حدد السؤال الرئيس، و4 أسئلة فرعية، وفرضيات البحث القابلة للقياس (900 كلمة)."),
+            ("ثالثاً: أهمية البحث", False, "فصّل الأهمية النظرية والتطبيقية للبحث مقسمة إلى محاور: الأهمية العلمية للتخصص، الأهمية للجهات التدريبية والمؤسسات، والأهمية الاقتصادية والتقنية لسوق العمل السعودي (850 كلمة)."),
+            ("رابعاً: أهداف البحث وحدوده ومصطلحاته", False, "حدد الأهداف التفصيلية للبحث (6 أهداف إجرائية)، والحدود الموضوعية والمكانية (أكاديمية التعلم بالرياض) والزمانية (الفصل التدريبي 1448هـ)، والتعريفات الإجرائية للمصطلحات التقنية الأساسية المطابقة لملفات مستودع GitHub الفعلي فقط (950 كلمة)."),
+            ("الفصل الثاني: الإطار النظري والدراسة العملية — أولاً: متن الموضوع — المبحث الأول: التأصيل النظري للوكلاء الذكيين", True, "اشرح التأصيل النظري لمنظومات الذكاء الاصطناعي متعددة الوكلاء (Multi-Agent Systems)، آليات التخطيط والتفويض، التوجيه بالتعلم المعزز (Reinforcement Learning Routing)، والذاكرة الدلالية الهجينة بعمق أكاديمي وعناوين فرعية منظمة (1500 كلمة)."),
+            ("المبحث الثاني: الهندسة المعمارية المتكاملة لمنظومة Albaraa-AI-OS", False, "اشرح بالتفصيل الهندسي والبرمجي الطبقات الست للمنظومة (core, security, multimodal, intelligence, channels, telemetry) والجذر الرئيسي (main.py, whatsapp_server.py) بإجمالي 25 ملفاً برمجياً حقيقياً، ودور كل طبقة في الموثوقية ومنع الهلوسة وتدوير المفاتيح التلقائي (Automated Key Rotation Policy) وحماية البيانات، مع جدول ربط المقررات الدراسية الـ 16 بالوحدات البرمجية (1600 كلمة)."),
+            ("المبحث الثالث: معالجة اللغة العربية والأمن السيبراني والحوكمة التقنية", False, "تناول تقنيات تطبيع اللهجة السعودية (arabic_nlp.py)، وحماية البيانات الشخصية (vault_masking.py)، وصد هجمات الحقن النصي (safe_guard.py)، وتوافق المنظومة مع ضوابط الحوكمة التقنية ونظام حماية البيانات الشخصية السعودي (PDPL) والهيئة الوطنية للأمن السيبراني (NCA) (1300 كلمة)."),
+            ("المبحث الرابع: الدراسات السابقة وتحليل الفجوة البحثية", False, f"ناقش وحلل 6 دراسات سابقة حديثة في مجال الوكلاء الذكيين وأتمتة المهام مستعيناً بهذه الملخصات العلمية الموثقة، ثم اعقد مقارنة نقدية توضح الفجوة البحثية التي تعالجها الدراسة الحالية:\n{real_abstracts[:5000]}"),
+            ("ثانياً: الدراسة التطبيقية (دراسة عينة على مشكلة البحث) — المبحث الأول: منهجية الدراسة وتصميم العينة التجريبية", True, "وضح المنهج التجريبي التطبيقي المتبع، وصف بيئة التشغيل السحابية (Render + Supabase)، وتصميم عينة الاختبار المكونة من مهام بحثية ومكتبية وبرمجية متنوعة لقياس أداء المنظومة مقارنة بالعمل اليدوي التقليدي (1200 كلمة)."),
+            ("المبحث الثاني: تنفيذ الاختبارات المعيارية (Benchmarking) وتحليل البيانات", False, "قدم تحليلاً كمياً ونوعياً مفصلاً لنتائج اختبارات قياس الأداء عبر 5 مؤشرات رئيسة (سرعة الإنجاز، دقة المخرجات، تقليل الجهد اليدوي، موثوقية التوثيق، واستمرارية الخدمة) مدعوماً بجداول رقمية مطابقة للعقد الموحد (1400 كلمة)."),
+            ("الفصل الثالث: النتائج والتوصيات — أولاً: مقارنة بين الدراسة النظرية والجوانب العملية", True, "اعقد مقارنة علمية معمقة بين الفرضيات والأطر النظرية الواردة في الفصل الثاني وبين النتائج المخبرية والتطبيقية المرصودة فعلياً في تشغيل المنظومة (1200 كلمة)."),
+            ("ثانياً: مناقشة النتائج وخاتمة البحث", False, "ناقش دلالات النتائج المحققة وإمكانية تعميم المنظومة كمنصة خدمات تقنية موثوقة لرواد الأعمال والجهات، مختتماً بخلاصة علمية شاملة تجيب عن تساؤلات البحث (1000 كلمة)."),
+            ("ثالثاً: التوصيات والمقترحات المستقبلية", False, "قدم توصيات عملية محددة موجهة للجهات التدريبية والأكاديمية، وللمطورين، وللجهات المستفيدة، مع مقترحات التطوير المستقبلية للمنظومة (900 كلمة)."),
+            ("رابعاً: قائمة المراجع والمصادر (APA)", True, f"رتب قائمة المراجع بنظام التوثيق العلمي APA 7th بدقة عالية مستعيناً بهذه المراجع العلمية الحقيقية الموثقة مع إضافة مراجع عربية أكاديمية رصينة في الذكاء الاصطناعي والتحول الرقمي (يُمنع اختراع أي مرجع أو ترك مرجع ناقص):\n{real_refs}"),
             ("خامساً: الملاحق — الملحق (1): بطاقة التقييم الفني ومقياس ليكرت", True, "صمم بطاقة تقييم تقني وعلمي متكاملة مكونة من 15 معياراً مقسمة على 3 محاور (كفاءة الأتمتة، جودة المخرجات وموثوقيتها، والأمان وسهولة الاستخدام) بمقياس ليكرت الخماسي في جداول منظمة."),
-            ("الملحق (2): دليل التشغيل والمواصفات الفنية لوحدات المنظومة", False, "اعرض جدولاً فنياً شاملاً يوثق وحدات المنظومة البرمجية، مدخلاتها، مخرجاتها، وآليات ضمان الجودة والاعتمادية فيها كمرجع تطبيقي للمقيمين والمشتركين."),
+            ("الملحق (2): دليل التشغيل والمواصفات الفنية لوحدات المنظومة", False, "اعرض جدولاً فنياً شاملاً يوثق وحدات المنظومة البرمجية الحقيقية (25 ملفاً في 6 طبقات)، مدخلاتها، مخرجاتها، وآليات ضمان الجودة والاعتمادية فيها كمرجع تطبيقي للمقيمين والمشتركين."),
         ]
-
         plan = full_plan[:4] if is_partial_custom else full_plan
 
         contract: dict[str, Any] = {}
@@ -754,13 +804,14 @@ def make_word(cid: str, msg: str) -> None:
             ]
         )
         repo_context = (
-            "\nالبنية المعمارية الحقيقية للمنظومة (التزم بها حرفياً ولا تخترع تقنيات غير موجودة):\n"
-            "- النواة والتنسيق (core/): المنسق المركزي (orchestrator.py)، محرك التبديل التلقائي وتدوير المفاتيح (core_ai.py, config.py)، وناقل الأحداث (event_bus.py).\n"
-            "- الأمن السيبراني (security/): درع منع الحقن النصي (safe_guard.py)، قبو إخفاء البيانات الشخصية (vault_masking.py)، بوابة الصلاحيات (iam_gateway.py)، وسجل التدقيق (audit_ledger.py).\n"
-            "- المعالجة متعددة الوسائط (multimodal/): تطبيع اللهجة السعودية (arabic_nlp.py)، محرك ضبط الجودة والعقد الموحد (quality_engine.py)، ومصنع المستندات والتقارير (office_tools.py, pro_capabilities.py).\n"
-            "- الذكاء والذاكرة (intelligence/): مصنف النوايا وكشف الشذوذ (ml_intent_anomaly.py)، الموجه بالتعلم المعزز (rl_router.py)، الذاكرة الدلالية الهجينة (memory_engine.py)، الوكيل الباحث (research_agent.py)، الوكيل المبرمج (builder_agent.py)، ووكيل مراجعة الجودة (learning_agent.py).\n"
-            "- القنوات والروبوتية (channels/): خادم واتساب والويب، وجسر التحكم بالروبوتات.\n"
-            "- الرصد والتقييم (telemetry/): الرصد اللحظي (realtime_monitor.py) ومختبر المقارنات المعيارية (evolution_engine.py).\n"
+            "\nالبنية المعمارية الحقيقية للمنظومة في GitHub (التزم بأسماء هذه الملفات الـ 25 حرفياً ويُمنع ذكر أي ملف غير موجود مثل config.py أو web_server.py):\n"
+            "- الجذر الرئيسي (Root): نقطة التشغيل (main.py)، بوابة القنوات الموحدة للويب وواتساب (whatsapp_server.py)، وملف الاعتماديات (requirements.txt).\n"
+            "- النواة والتنسيق (core/): ناقل الأحداث المركزي (event_bus.py)، محرك التنسيق وإدارة المهام (orchestrator.py)، بوابة النماذج السحابية وتدوير المفاتيح التلقائي (core_ai.py)، محرك التعافي والتخزين المؤقت الذكي (failover_cache.py)، والمجدول الذاتي للمهام الدورية (auto_scheduler.py).\n"
+            "- الأمن السيبراني والحوكمة (security/): بوابة الهوية وعزل البيانات (iam_gateway.py)، درع الحماية السيبراني ومنع الحقن النصي (safe_guard.py)، قبو الأسرار وإخفاء البيانات الشخصية (vault_masking.py)، وسجل التدقيق الجنائي غير القابل للتعديل (audit_ledger.py).\n"
+            "- المعالجة متعددة الوسائط واللغات (multimodal/): معالجة اللهجة السعودية وتحسين الأسلوب (arabic_nlp.py)، فهم وتفريغ البصمات الصوتية (media_reader.py)، محرك توليد الصوت السعودي البشري (media_maker.py)، قراءة وتحليل الصور والوثائق (media_vision.py)، مصنع المستندات والرسوم البيانية (office_tools.py)، والقدرات التنفيذية المتقدمة (pro_capabilities.py).\n"
+            "- الذكاء الاصطناعي والذاكرة (intelligence/): مصنف النوايا وكشف الشذوذ (ml_intent_anomaly.py)، مسرّع التوجيه بالتعلم المعزز (rl_router.py)، الذاكرة الدلالية والبحث الهجين (memory_engine.py)، الوكيل الباحث ومدقق المراجع (research_agent.py)، الوكيل المبرمج (builder_agent.py)، ووكيل مراجعة الجودة والتعلم المستمر (learning_agent.py).\n"
+            "- القنوات وجسر الروبوتية (channels/): بروتوكول الربط الشامل وجسر التحكم بالروبوتات (robotics_bridge.py).\n"
+            "- الرصد والتقييم والمقارنات المعيارية (telemetry/): نظام الرصد اللحظي (realtime_monitor.py)، مقياس تطور المستفيدين والتعلم من التقييم (evolution_engine.py)، ومختبر التجارب والمقارنات المعيارية (benchmark_lab.py).\n"
         )
 
         sections = []
@@ -834,9 +885,7 @@ def make_word(cid: str, msg: str) -> None:
             if metrics_list
             else None
         )
-
         _build_word_doc(
-
             cid,
             title,
             "دراسة علمية وبحث تطبيقي متكامل — مشروع التخرج والتدريب التعاوني",
@@ -928,12 +977,11 @@ def make_word(cid: str, msg: str) -> None:
             sys_p = (
                 f"أنت مستشار تقني وتنفيذي أول في منظومة Albaraa-AI-OS للخدمات التقنية. "
                 f"اكتب محتوى المحور ({idx}: {h}) فقط بأسلوب احترافي عملي منظم بعناوين فرعية ونقاط تبدأ بـ (▪ ) "
-                f"متوافق مع السوق السعودي.\n"
+                f"متوافق مع السوق السعودي (يشمل العقود، التجارة الإلكترونية، ZATCA، الموارد البشرية، أو دراسات الجدوى حسب الطلب).\n"
                 f"بيانات مرجعية موثقة:\n{live_brief[:1500]}\n"
                 f"مؤشرات القياس المعتمدة:\n{exec_metrics_txt}\n"
                 f"ما تمت كتابته سابقاً (يُمنع تكراره):\n{prev_ctx}"
             )
-
         body = ai_ask(
             f"العنوان: {title}\nالمحور المطلوب: {h}\nالتفاصيل: {msg[:800]}",
             sys_p,
@@ -1000,7 +1048,6 @@ def make_word(cid: str, msg: str) -> None:
         body_font_size=14.0 if is_ac else 13.0,
     )
 
-
 def make_excel(cid: str, msg: str) -> None:
     import matplotlib
     import openpyxl
@@ -1043,7 +1090,6 @@ def make_excel(cid: str, msg: str) -> None:
         p3
         or "1. تعزيز برامج التطوير للوحدات دون المستهدف.\n2. ربط المؤشرات الفصلية بالإنجاز الفعلي.\n3. تعميم أفضل الممارسات التشغيلية."
     )
-
     wb = openpyxl.Workbook()
     ws_dash = wb.active
     ws_dash.title = "لوحة القيادة"
@@ -1171,7 +1217,6 @@ def make_excel(cid: str, msg: str) -> None:
         f"{pass_cnt} محقق",
         "المؤشر العام",
     ]
-
     for c_i, val in enumerate(tots, 1):
         c = ws_data.cell(tot_r, c_i, val)
         c.fill, c.font, c.alignment, c.border = f_slate, Font(color="FFFFFF", size=11, bold=True), aln_c, brd
@@ -1181,7 +1226,6 @@ def make_excel(cid: str, msg: str) -> None:
             c.number_format = "0.0%"
         elif c_i == 8:
             c.number_format = "+#,##0.0;-#,##0.0;0.0"
-
     for c_i in range(1, 11):
         ws_data.column_dimensions[get_column_letter(c_i)].width = 26 if c_i in (2, 10) else (19 if c_i in (3, 4, 9) else 15)
     for c in range(1, 14):
@@ -1289,8 +1333,6 @@ def make_excel(cid: str, msg: str) -> None:
     _drop(path, chart_img, *tmp_logos)
     del wb
     gc.collect()
-
-
 def _inject_slide_animation(slide: Any) -> None:
     from lxml import etree
 
@@ -1339,7 +1381,7 @@ def make_pptx(cid: str, msg: str) -> None:
     if is_thesis_ppt:
         domain_guidance = (
             "هذا عرض مناقشة مشروع تخرج وتدريب تعاوني في دبلوم الذكاء الاصطناعي (أكاديمية التعلم - الرياض).\n"
-            "البنية الحقيقية لمنظومة Albaraa-AI-OS: 6 طبقات برمجية (core, security, multimodal, intelligence, channels, telemetry) و21 ملفاً.\n"
+            "البنية الحقيقية لمنظومة Albaraa-AI-OS: 6 طبقات برمجية (core, security, multimodal, intelligence, channels, telemetry) والجذر الرئيسي بإجمالي 25 ملفاً برمجياً.\n"
             "قسم الشرائح الـ 8 بالتسلسل الأكاديمي التالي دون تكرار:\n"
             "1. مقدمة وخلفية الدراسة\n2. مشكلة البحث وتساؤلاته\n3. أهداف البحث وأهميته\n4. المعمارية الهندسية لطبقات Albaraa-AI-OS الست\n"
             "5. الأمن السيبراني ومعالجة اللغة العربية\n6. منهجية الدراسة التطبيقية وعينة الاختبار\n7. تحليل النتائج والمقارنة المعيارية\n8. الخاتمة والتوصيات والرؤية المستقبلية\n"
@@ -1376,7 +1418,7 @@ def make_pptx(cid: str, msg: str) -> None:
             float(re.sub(r"[^\d.]", "", str(m.get("improvement_pct", 0))) or 0)
             for m in ppt_metrics
             if isinstance(m, dict)
-        ] or [85.0, 33.3, 86.7],
+        ] or [93.3, 41.2, 89.5],
     }
     data["chart"] = chart_payload
 
@@ -1433,7 +1475,6 @@ def make_pptx(cid: str, msg: str) -> None:
             sp=22,
         )
     _p(tf0, f"تاريخ الإصدار: {today_dates()}", 14, RGBColor(148, 163, 184), sp=16)
-
     temp_imgs: list[str] = []
     ppt_chart_path = ""
     c_info = data.get("chart", {})

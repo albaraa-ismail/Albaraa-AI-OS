@@ -1,9 +1,16 @@
+import re
 import time
 from core.core_ai import ai_ask, ai_ask_json, send_msg
 from core.event_bus import BUS
 from intelligence.builder_agent import BuilderAgent
 from intelligence.learning_agent import QualityReviewerAgent
-from intelligence.memory_engine import get_context, save_memory
+from intelligence.memory_engine import (
+    get_context,
+    get_last_output,
+    save_last_output,
+    save_memory,
+    save_permanent_rule,
+)
 from intelligence.ml_intent_anomaly import INTENT_CLASSIFIER
 from intelligence.research_agent import ResearchAgent
 from intelligence.rl_router import RL_ROUTER
@@ -21,6 +28,7 @@ MARKET_RESEARCH_TRIGGERS = (
     "سوق", "منافس", "سعر", "أسعار", "تكلفة", "جدوى", "مشروع", "شركة", "نظام", "لائحة",
     "توطين", "زكاة", "ضريبة", "سلة", "زد", "تمويل", "استثمار", "دراسة", "خطة", "تقنية",
     "ذكاء اصطناعي", "تطبيق", "منصة", "السعودية", "الرياض", "بحث", "تحليل", "مقارنة",
+    "عقد", "عقارية", "كميات", "وظيفي", "حقيبة تدريبية",
 )
 
 
@@ -47,7 +55,7 @@ class ChiefOrchestrator:
         hist = get_context(tenant_id, prompt)
         if not hist:
             return prompt
-        return f"{prompt}\n\nسياق المحادثات السابقة:\n{self._compress_context(hist, 1800)}"
+        return f"{prompt}\n\nالقواعد الدائمة وسياق المحادثات السابقة:\n{self._compress_context(hist, 2200)}"
 
     def _extract_search_query(self, text: str) -> str:
         clean = " ".join((text or "").split())
@@ -109,7 +117,6 @@ class ChiefOrchestrator:
                 time.sleep(1.5)
                 produced.append(label)
         return produced
-
     def _run_collaborative_pipeline(self, normalized: str, intent: str, chosen_agent: str, memory_ctx: str) -> tuple[str, list[str]]:
         active_agents: list[str] = []
         compact_mem = self._compress_context(memory_ctx, 1600)
@@ -152,7 +159,7 @@ class ChiefOrchestrator:
             if research_findings:
                 sections.append(f"بيانات وحقائق الوكيل الباحث:\n{self._compress_context(research_findings, 1800)}")
             if compact_mem:
-                sections.append(f"سياق المحادثات السابقة:\n{compact_mem}")
+                sections.append(f"القواعد الدائمة وسياق المحادثات السابقة:\n{compact_mem}")
 
             raw_answer = ai_ask("\n\n".join(sections), sys_prompt, temperature=0.35, mode="agent_deep", max_tokens=3000)
 
@@ -163,6 +170,31 @@ class ChiefOrchestrator:
 
         return raw_answer, active_agents
 
+    def _handle_meta_commands(self, cid: str, raw_msg: str, session: dict, t0: float) -> str | None:
+        """معالجة أوامر التخصيص والحوكمة الذاتية: (قاعدة:)، (ملاحظة:)، (تعديل:)، (اقترح تطوير)"""
+        clean_msg = raw_msg.strip()
+
+        # 1. حفظ قاعدة أو ملاحظة دائمة
+        if re.match(r"^[\(\[]?(قاعدة|ملاحظة)\s*[:：]", clean_msg):
+            cleaned = clean_msg.strip("()[]")
+            saved = save_permanent_rule(cleaned, role=session.get("role", "admin"))
+            elapsed = time.time() - t0
+            MONITOR.record_end("chief_orchestrator", elapsed, success=saved)
+            return "✅ تم حفظ القاعدة في الذاكرة الدائمة وسيتم الالتزام بها في جميع المخرجات القادمة." if saved else "⚠️ تعذّر حفظ القاعدة، تأكد من كتابة نص واضح بعد النقطتين."
+
+        # 2. اقتراح تطوير وفحص ذاتي للنظام
+        if "اقترح تطوير" in clean_msg:
+            ctx = get_context(session["tenant_id"], "تطوير وتحسين الأداء")
+            diag_prompt = (
+                "بصفتك مهندس النظم في Albaraa-AI-OS، قدّم 4 مقترحات تطوير عملية ومحددة لرفع كفاءة الوكلاء والسرعة وجودة المخرجات بناءً على سجل النظام:\n"
+                f"{self._compress_context(ctx, 1500)}"
+            )
+            suggestions = ai_ask(diag_prompt, "أنت خبير هندسة نظم ذكاء اصطناعي.", temperature=0.3, mode="agent_fast", max_tokens=900)
+            elapsed = time.time() - t0
+            MONITOR.record_end("chief_orchestrator", elapsed, success=True)
+            return f"🛠️ *مقترحات التطوير الذاتي لمنظومة Albaraa-AI-OS:*\n\n{suggestions}"
+
+        return None
     def execute(
         self,
         cid: str,
@@ -184,7 +216,25 @@ class ChiefOrchestrator:
             if not sec.get("is_safe", True):
                 return self._abort(cid, t0, "SECURITY_BLOCK", {"rule": sec.get("matched_rule")}, "تم حظر هذا الطلب لمخالفته ضوابط الأمن السيبراني والحوكمة.")
 
-            masked_msg, pii_map = PII_MASKER.mask(raw_msg)
+            # تنفيذ أوامر التخصيص الدائمة والتطوير الذاتي قبل المعالجة
+            meta_reply = self._handle_meta_commands(cid, raw_msg, session, t0)
+            if meta_reply is not None:
+                return meta_reply
+
+            # معالجة أمر التعديل الفوري على آخر مخرج
+            working_msg = raw_msg.strip()
+            if re.match(r"^[\(\[]?تعديل\s*[:：]", working_msg):
+                edit_note = re.sub(r"^[\(\[]?تعديل\s*[:：]\s*", "", working_msg).rstrip(")]").strip()
+                last_out = get_last_output(cid)
+                if last_out:
+                    working_msg = (
+                        f"قم بتعديل المخرج السابق بناءً على الملاحظة التالية بدقة وأعد إنتاجه بالكامل:\n"
+                        f"الملاحظة: {edit_note}\n"
+                        f"الطلب الأصلي: {last_out.get('prompt', '')}\n"
+                        f"المحتوى السابق:\n{self._compress_context(last_out.get('content', ''), 3000)}"
+                    )
+
+            masked_msg, pii_map = PII_MASKER.mask(working_msg)
             normalized = normalize_arabic_dialect(masked_msg)
             low_norm = normalized.lower()
 
@@ -192,9 +242,10 @@ class ChiefOrchestrator:
                 raw_norm = PII_MASKER.unmask(normalized, pii_map)
                 full_task = self._enrich_doc_prompt(session["tenant_id"], raw_norm)
 
-                if any(k in low_norm for k in ("لوحة تحكم", "لوحة بيانات", "لوحه تحكم", "داشبورد", "dashboard")):
+                if any(k in low_norm for k in ("لوحة تحكم", "لوحة بيانات", "لوحه تحكم", "داشبورد", "dashboard", "باور بي اي", "power bi")):
                     make_live_powerbi(cid, full_task)
                     elapsed = time.time() - t0
+                    save_last_output(cid, "dashboard", raw_norm, "لوحة قيادة Power BI حية")
                     save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إنشاء لوحة التحكم التفاعلية الحية.")
                     log_kpi(session["role"], "orchestrator:live_dashboard", elapsed, "dashboard")
                     MONITOR.record_end("chief_orchestrator", elapsed, success=True)
@@ -203,26 +254,39 @@ class ChiefOrchestrator:
                 if any(k in low_norm for k in ("عرض تقديمي", "عرض بوربوينت", "بوربوينت", "pptx", "شرائح عرض")):
                     make_pptx(cid, full_task)
                     elapsed = time.time() - t0
+                    save_last_output(cid, "pptx", raw_norm, "عرض تقديمي PowerPoint")
                     save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم تصميم العرض التقديمي الاحترافي وإرساله.")
                     log_kpi(session["role"], "orchestrator:pptx_deck", elapsed, "pptx")
                     MONITOR.record_end("chief_orchestrator", elapsed, success=True)
                     return "✅ تم تصميم العرض التقديمي وإرساله بنجاح."
 
-                if any(k in low_norm for k in ("ملف اكسل", "ملف إكسل", "جدول اكسل", "excel", "xlsx")):
+                if any(k in low_norm for k in ("ملف اكسل", "ملف إكسل", "جدول اكسل", "لوحة إكسل", "لوحة اكسل", "excel", "xlsx")):
                     make_excel(cid, full_task)
                     elapsed = time.time() - t0
+                    save_last_output(cid, "excel", raw_norm, "ملف لوحة قيادة Excel")
                     save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إعداد ملف Excel ولوحة المؤشرات وإرساله.")
                     log_kpi(session["role"], "orchestrator:excel_sheet", elapsed, "excel")
                     MONITOR.record_end("chief_orchestrator", elapsed, success=True)
                     return "✅ تم إعداد ملف Excel ولوحة المؤشرات وإرساله بنجاح."
 
-                if any(k in low_norm for k in ("ملف وورد", "وثيقة وورد", "word", "بحث تدريب", "بحث بديل", "بحث تخرج", "مشروع تخرج")):
+                if any(k in low_norm for k in ("تقرير pdf", "ملف pdf", "pdf رسمي")):
+                    make_pdf_report(cid, full_task)
+                    elapsed = time.time() - t0
+                    save_last_output(cid, "pdf", raw_norm, "تقرير PDF رسمي")
+                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إصدار تقرير PDF الرسمي وإرساله.")
+                    log_kpi(session["role"], "orchestrator:pdf_report", elapsed, "pdf")
+                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
+                    return "✅ تم إصدار تقرير PDF الرسمي وإرساله بنجاح."
+
+                if any(k in low_norm for k in ("ملف وورد", "وثيقة وورد", "تقرير وورد", "word", "بحث تدريب", "بحث بديل", "بحث تخرج", "مشروع تخرج", "بحث علمي")):
                     make_word(cid, full_task)
                     elapsed = time.time() - t0
+                    save_last_output(cid, "word", raw_norm, "مستند Word / بحث أكاديمي")
                     save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إنشاء مستند Word المعتمد وإرساله.")
                     log_kpi(session["role"], "orchestrator:word_doc", elapsed, "word")
                     MONITOR.record_end("chief_orchestrator", elapsed, success=True)
-                    return "✅ تم إنشاء مستند Word وإرساله بنجاح."
+                    return "✅ تم إنشاء مستند Word المعتمد وإرساله بنجاح."
+
             ml_pred = INTENT_CLASSIFIER.predict(normalized)
             intent = ml_pred.get("intent", "general")
             if ml_pred.get("is_anomaly"):
@@ -244,6 +308,7 @@ class ChiefOrchestrator:
 
             agents_chain = " → ".join(active_agents) if active_agents else chosen_agent
             masked_reply, _ = PII_MASKER.mask(final_answer)
+            save_last_output(cid, intent, working_msg, final_answer)
             save_memory(session["tenant_id"], session["role"], sname, masked_msg, masked_reply)
             log_kpi(session["role"], f"agents:{agents_chain}", elapsed, intent)
             AUDIT_LEDGER.append(session["tenant_id"], "AGENTS_COMPLETED", {"chain": agents_chain, "sec": round(elapsed, 2)})

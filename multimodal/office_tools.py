@@ -263,7 +263,7 @@ def _make_word_chart(title: str, labels: list[str], values: list[float], out_pat
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
 
-        plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial", "Tahoma"]
+        plt.rcParams["font.sans-serif"] = ["Cairo", "Tajawal", "Amiri", "DejaVu Sans", "Arial"]
         plt.rcParams["axes.unicode_minus"] = False
         fig, ax = plt.subplots(figsize=(8.6, 4.0), dpi=300)
         colors = ["#0B192C", "#1E3E62", "#D97706", "#059669", "#2563EB", "#7C3AED"]
@@ -711,6 +711,49 @@ def _build_word_doc(
     _drop(path, cover, mid_img, chart_img)
     del doc
     gc.collect()
+    def _sanitize_thesis_text(text: str, sec_title: str) -> str:
+    """ينظف النص المولد من الهلوسة البرمجية والأخطاء العلمية وتكرار الجداول والمراجع الناقصة."""
+    if not text:
+        return ""
+
+    # 1. تصحيح الأخطاء العلمية وأسماء الملفات الوهمية
+    replacements = [
+        (r"\bROT-?13\b", "سياسة تدوير المفاتيح التلقائية (Automated Key Rotation Policy)"),
+        (r"\bweb_server\.py\b", "whatsapp_server.py"),
+        (r"\bdocker-compose\.yml\b", "requirements.txt"),
+        (r"(?<!core/)\bconfig\.py\b", "core/config.py"),
+        (r"6\s*فصول", "3 فصول"),
+        (r"ستة\s*فصول", "ثلاثة فصول"),
+    ]
+    cleaned = text
+    for pat, rep in replacements:
+        cleaned = re.sub(pat, rep, cleaned, flags=re.IGNORECASE)
+
+    # 2. السماح بالجداول فقط في الأقسام المخصصة لها ومنع تكرار جدول المؤشرات في الفصول الأخرى
+    allow_tables = any(
+        k in sec_title
+        for k in ("السيرة الذاتية", "المبحث الثاني", "المراجع", "الملحق")
+    )
+
+    lines_out: list[str] = []
+    for line in cleaned.split("\n"):
+        s_line = line.strip()
+        if not s_line:
+            lines_out.append(line)
+            continue
+
+        # حظر الجداول في الفصول السردية
+        if not allow_tables and s_line.startswith("|") and "|" in s_line[1:]:
+            continue
+
+        # تنظيف المراجع الناقصة أو المقطوعة في قسم المراجع
+        if "المراجع" in sec_title and not s_line.startswith(("#", "|", "أولاً", "ثانياً", "ثالثاً", "رابعاً")):
+            if len(s_line) < 45 or not re.search(r"\((?:19|20)\d{2}[a-z]?\)", s_line):
+                continue
+
+        lines_out.append(line)
+
+    return "\n".join(lines_out)
 def make_word(cid: str, msg: str) -> None:
     low_msg = msg.lower()
     is_deep_thesis = _is_academic_thesis(msg)
@@ -823,14 +866,19 @@ def make_word(cid: str, msg: str) -> None:
                 sections.append((sec_title, "", new_page))
                 continue
             prev_summary = "\n".join(covered_outline[-8:]) if covered_outline else "لا يوجد (هذا بداية البحث)."
+            metrics_block = (
+                f"مرجع الأرقام الموحد (التزم بهذه الأرقام حرفياً دون أي تغيير):\n{metrics_summary}\n"
+                if idx >= 4
+                else "تنبيه صارم: يُمنع منعاً باتاً ذكر أي نسب مئوية أو أرقام مؤشرات أداء أو التحدث بلسان اللجنة في هذا القسم.\n"
+            )
             sys_p = (
                 f"أنت بروفيسور وباحث أكاديمي محترف. تكتب الآن القسم ({sec_title}) من البحث العلمي.\n"
                 f"المتطلب الدقيق لهذا القسم:\n{instruction}\n\n"
-                f"مرجع الأرقام الموحد (التزم بهذه الأرقام حرفياً في كل الفصول دون أي تغيير):\n{metrics_summary}\n"
+                f"{metrics_block}"
                 f"{repo_context}\n"
                 "قواعد صارمة لمنع التكرار وضمان الجودة:\n"
                 "1. اكتب محتوى أصيلاً وجديداً كلياً يخص هذا القسم فقط؛ يُمنع منعاً باتاً إعادة كتابة المقدمات أو تعريف المنظومة من الصفر إذا سبق شرحه.\n"
-                "2. قسّم القسم إلى عناوين فرعية مرقمة وفقرات أكاديمية رصينة ومتماسكة (طول الفقرة 4-6 أسطر) وجداول مقارنة عند الحاجة.\n"
+                "2. قسّم القسم إلى عناوين فرعية مرقمة وفقرات أكاديمية رصينة ومتماسكة (طول الفقرة 4-6 أسطر).\n"
                 "3. يُمنع تكرار اسم الباحث الكامل داخل متن الفصول؛ يُذكر في الغلاف والإهداء والسيرة الذاتية فقط.\n"
                 "4. يُمنع اختراع مراجع افتراضية أو سنوات مستقبلية أو كتابة مقدمات ترحيبية أو اعتذارات.\n"
                 f"5. ما تمت تغطيته في الأقسام السابقة (تجنب تكراره):\n{prev_summary}"
@@ -842,6 +890,7 @@ def make_word(cid: str, msg: str) -> None:
                 max_tokens=8192,
                 use_cache=False,
             )
+            body = _sanitize_thesis_text(body, sec_title)
             cleaned_lines: list[str] = []
             for raw_l in body.split("\n"):
                 norm_l = re.sub(r"\s+", " ", raw_l).strip()

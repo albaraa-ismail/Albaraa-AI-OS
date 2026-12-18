@@ -91,8 +91,6 @@ def _scrape_url(url: str, max_chars: int = 6000) -> str:
         return text[:max_chars]
     except Exception:
         return ""
-
-
 class ResearchAgent:
     """الرفيق التقني ومحرك المعرفة الشامل: يدعم البحوث الكبرى (40+ ورقة)، الإكسل، البوربوينت، المواقع، والبرامج."""
 
@@ -169,6 +167,7 @@ class ResearchAgent:
             except Exception:
                 continue
         return "📈 [بيانات الأسواق الحية]:\n" + "\n".join(lines) if lines else ""
+
     def _fetch_academic_papers(self, query: str, limit_per_source: int = 6) -> list[dict[str, str]]:
         papers: list[dict[str, str]] = []
         en_q = ai_ask(
@@ -195,7 +194,6 @@ class ResearchAgent:
                     })
             except Exception:
                 pass
-
         if SemanticScholar is not None:
             try:
                 sch = SemanticScholar(timeout=10)
@@ -225,8 +223,8 @@ class ResearchAgent:
                 sources[idx]["full_text"] = content
         return sources
 
-    def build_long_thesis(self, topic: str, chapters_count: int = 6, project_id: str = "") -> str:
-        """بناء بحث أكاديمي ضخم (40+ صفحة) على مراحل مع حفظ تراكمي في Supabase للتوسع المستقبلي."""
+    def build_long_thesis(self, topic: str, chapters_count: int = 3, project_id: str = "") -> str:
+        """بناء بحث أكاديمي ضخم (40+ صفحة) من ثلاثة فصول رئيسية مع حفظ تراكمي في Supabase."""
         papers = self._fetch_academic_papers(topic, limit_per_source=6)
         refs_context = "\n\n".join(
             f"[{i}] ({p['authors']}, {p['year']}) - {p['title']}\nالرابط: {p['url']}\nالملخص العلمي الكامل: {p['abstract']}"
@@ -234,11 +232,11 @@ class ResearchAgent:
         )
 
         outline_prompt = (
-            f"صمم خطة بحث أكاديمي جامعي ضخم (مستهدف 40+ صفحة) حول: {topic}\n"
-            f"قسّم البحث إلى {chapters_count} فصول رئيسية، وتحت كل فصل 4 مباحث تفصيلية.\n"
+            f"صمم خطة بحث أكاديمي ضخم (مستهدف 40+ صفحة) حول: {topic}\n"
+            f"قسّم البحث إلى {chapters_count} فصول رئيسية فقط (يُمنع الزيادة عن {chapters_count} فصول)، وتحت كل فصل 4 مباحث تفصيلية.\n"
             'أرجع JSON فقط بهذا الهيكل: {"title": "عنوان البحث", "chapters": [{"name": "الفصل الأول: ...", "sections": ["المبحث 1...", "المبحث 2...", "المبحث 3...", "المبحث 4..."]}]}'
         )
-        plan = ai_ask_json(outline_prompt, "أنت بروفيسور ومشرف أكاديمي متخصص في هيكلة الرسائل العلمية والأبحاث الكبرى.")
+        plan = ai_ask_json(outline_prompt, "أنت بروفيسور ومشرف أكاديمي متخصص في هيكلة الرسائل العلمية وفق خطة الفصول الثلاثة المعتمدة.")
         chapters = (plan or {}).get("chapters") or [
             {"name": "الفصل الأول: الإطار العام للدراسة", "sections": ["مقدمة الدراسة", "مشكلة الدراسة وأسئلتها", "أهداف وأهمية الدراسة", "منهجية الدراسة وحدودها"]},
             {"name": "الفصل الثاني: الإطار النظري والدراسات السابقة", "sections": ["المفاهيم الأساسية", "تحليل الدراسات السابقة", "المقارنة المنهجية", "الفجوة البحثية"]},
@@ -318,7 +316,7 @@ class ResearchAgent:
         low = query.lower()
         is_long_thesis = any(k in low for k in ("40 ورقة", "أربعين ورقة", "اربعين ورقة", "بحث شامل", "بحث متكامل", "أطروحة", "رسالة", "فصول"))
         if is_long_thesis:
-            return self.build_long_thesis(query, chapters_count=6)
+            return self.build_long_thesis(query, chapters_count=3)
 
         is_excel = any(k in low for k in EXCEL_TRIGGERS)
         is_pptx = any(k in low for k in PPTX_TRIGGERS)

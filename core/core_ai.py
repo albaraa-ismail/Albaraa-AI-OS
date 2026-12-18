@@ -57,8 +57,8 @@ MODE_ROUTING: dict[str, list[str]] = {
     "office": ["groq", "gemini_deep", "samba", "cohere", "openrouter"],
 }
 
-GEMINI_FAST_MODELS = ("gemini-3.5-flash-lite", "gemini-4-hydrogen")
-GEMINI_DEEP_MODELS = ("gemini-3.8-flash", "gemini-4-neon")
+GEMINI_FAST_MODELS = ("gemini-2.5-flash-lite", "gemini-2.5-flash")
+GEMINI_DEEP_MODELS = ("gemini-2.5-pro", "gemini-2.5-flash")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
     "groq_fast": (URLS["groq_chat"], "openai/gpt-oss-20b"),
@@ -109,8 +109,6 @@ def _set_disk_cache(key: str, value: str) -> None:
         DISK_CACHE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
-
-
 def _sanitize_output(text: str, user_prompt: str) -> str:
     if not text:
         return text
@@ -118,6 +116,8 @@ def _sanitize_output(text: str, user_prompt: str) -> str:
         text = re.sub(r"(?i)\bAlbaraa[\-\s]?AI[\-\s]?OS\b", "النظام", text)
         text = re.sub(r"(?:تم الإعداد بواسطة|بواسطة منظومة|منظومة البراء)[^\n\.]*", "", text)
     text = re.sub(r"\(?\s*دراسة\s+(?:محلية\s+)?افتراضية[^\)]*\)?", "", text)
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
+    text = re.sub(r"</?(?:ul|ol|li|b|strong|i|em|p|div|span|h[1-6])[^>]*>", "", text, flags=re.I)
     return text.strip()
 
 
@@ -133,6 +133,8 @@ def _notify_key_depleted(tag: str, detail: str) -> None:
     if owner:
         msg = f"⚠️ *تنبيه نفاذ الرصيد:*\nالمفتاح `{tag}` انتهى رصيده أو توقف ({detail})، وتم التحويل للمفتاح الاحتياطي تلقائياً."
         send_msg(owner, msg)
+
+
 def get_green_instances() -> list[tuple[str, str]]:
     instances: list[tuple[str, str]] = []
     seen_ids: set[str] = set()
@@ -223,6 +225,8 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     return [{"role": "system", "content": full_sys}, {"role": "user", "content": prompt}]
+
+
 def _post(
     url: str,
     payload: dict[str, Any],
@@ -239,8 +243,6 @@ def _post(
     except Exception as exc:
         print(f"Conn Err [{tag}]: {exc}", flush=True)
         return None, 0
-
-
 def _ask_openai_compat(
     provider: str,
     key: str,
@@ -307,6 +309,7 @@ def _ask_gemini(
             time.sleep(0.8)
     return None, last_status
 
+
 def _ask_cohere(
     key: str,
     prompt: str,
@@ -355,8 +358,6 @@ def _ask_cloudflare(prompt: str, system: str, temp: float, timeout: int = FAST_T
         return resp.strip() if isinstance(resp, str) and resp.strip() else None
     except AttributeError:
         return None
-
-
 def _call_provider(
     provider: str,
     prompt: str,
@@ -397,6 +398,8 @@ def _call_provider(
         if idx < len(keys) - 1:
             time.sleep(0.4)
     return None
+
+
 def ai_ask(
     prompt: str,
     system: str = "",
@@ -427,7 +430,7 @@ def ai_ask(
             if dev_mode:
                 _set_disk_cache(d_key, clean_reply)
             if use_cache:
-                SMART_CACHE.set(prompt, system, mode, clean_reply)
+                SMART_CACHE.set(prompt, clean_reply, system, mode)
             if hasattr(BUS, "publish"):
                 BUS.publish("ai_response", {"provider": provider, "mode": mode})
             return clean_reply
@@ -463,10 +466,8 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
             if status in (429, 503):
                 time.sleep(1.0)
     return None
-
-
 def ai_generate_image(prompt: str) -> Optional[bytes]:
-    if any(k in prompt.lower() for k in ("بحث", "دراسة", "تقرير", "غلاف", "research", "report", "cover")):
+    if any(k in prompt.lower() for k in ("غلاف", "cover")):
         return None
 
     translated = ai_ask(
@@ -515,6 +516,8 @@ def check_providers_health() -> dict[str, bool]:
         "supabase": bool(SB_URL and SB_KEY),
         "green_api": bool(get_green_instances()),
     }
+
+
 def _ping_single_key(item: tuple[str, int, str]) -> str:
     provider, idx, k = item
     masked = f"{k[:6]}...{k[-4:]}" if len(k) > 10 else "***"
@@ -530,7 +533,7 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
             return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "gemini":
-            r = SESSION.get(f"{URLS['gemini']}gemini-3.5-flash-lite?key={k}", timeout=8)
+            r = SESSION.get(f"{URLS['gemini']}gemini-2.5-flash?key={k}", timeout=8)
             return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"✨ Gemini #{idx} (`{masked}`): ❌ ({r.status_code})"
 
         if provider == "groq":
@@ -586,3 +589,4 @@ def inspect_api_keys_report() -> str:
         return "\n".join(lines)
     except Exception as exc:
         return f"⚠️ حدث خطأ أثناء الفحص: {exc}"
+

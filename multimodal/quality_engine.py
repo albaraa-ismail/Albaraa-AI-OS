@@ -1,6 +1,5 @@
 import gc
 import io
-import json
 import os
 import re
 from pathlib import Path
@@ -9,6 +8,7 @@ from typing import Any, Optional
 import arabic_reshaper
 import matplotlib
 matplotlib.use("Agg")
+from matplotlib.font_manager import FontProperties
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch
 import requests
@@ -25,6 +25,33 @@ from core.core_ai import ai_ask, ai_ask_json
 
 OUTPUT_DIR = Path("/tmp/outputs")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+BANNED_LOGO_TOKENS = (
+    "instagram", "twitter", "x.com", "facebook", "linkedin", "youtube", "tiktok", "snapchat",
+    "shutterstock", "freepik", "vecteezy", "istock", "dreamstime", "123rf", "depositphotos",
+    "template", "tagline", "company", "clipart", "vector", "placeholder", "sample", "mockup",
+)
+
+
+def get_arabic_font_prop(size: float = 11.0, weight: str = "bold") -> FontProperties:
+    """تحميل خط عربي حقيقي (Amiri/Cairo) في بيئة Linux لضمان اتصال الحروف في الرسوم البيانية وPDF."""
+    font_path = Path("/tmp/Amiri-Bold.ttf")
+    if not font_path.exists() or font_path.stat().st_size < 10_000:
+        urls = [
+            "https://githubusercontent.com",
+            "https://githubusercontent.com",
+        ]
+        for u in urls:
+            try:
+                r = requests.get(u, timeout=8)
+                if r.status_code == 200 and len(r.content) > 20_000:
+                    font_path.write_bytes(r.content)
+                    break
+            except Exception:
+                continue
+    if font_path.exists() and font_path.stat().st_size > 10_000:
+        return FontProperties(fname=str(font_path), size=size)
+    return FontProperties(family="DejaVu Sans", size=size, weight=weight)
 
 
 def ar_text(text: str) -> str:
@@ -46,10 +73,12 @@ def search_web(query: str, max_results: int = 4) -> list[dict[str, Any]]:
             return list(ddgs.text(query, max_results=max_results))
     except Exception:
         return []
-
-
-def fetch_real_logos(prompt: str) -> list[bytes]:
-    """جلب الشعارات الرسمية من مكتبة Supabase أولاً ثم Wikimedia والويب مع استبعاد أيقونات التواصل."""
+def fetch_wikimedia_logo(entity_name: str) -> Optional[bytes]:
+    """جلب الشعار الرسمي للجهة من Wikimedia Commons API الموثوقة."""
+    try:
+        en_name = ai_ask(entity_name, "Translate this organization name to English only:", mode="fast").strip()
+        search_term = en_name if (en_name and 2  list[bytes]:
+    """جلب الشعارات الرسمية من مكتبة Supabase أولاً ثم Wikimedia والويب مع استبعاد القوالب الوهمية."""
     low_p = (prompt or "").lower()
     entities: list[str] = []
     if any(k in low_p for k in ("تدريب تعاوني", "مشروع تخرج", "بحث تخرج", "40 صفحة", "أكاديمية التعلم")):
@@ -59,7 +88,7 @@ def fetch_real_logos(prompt: str) -> list[bytes]:
 
     res = (
         ai_ask_json(
-            "استخرج أسماء الجهات الرسمية أو الجامعات أو الأكاديميات المذكورة في الطلب (بحد أقصى 3، الاسم العربي الصافي للجهة الرئيسية فقط). "
+            "استخرج أسماء الجهات الرسمية أو الجامعات أو الشركات المذكورة في الطلب (بحد أقصى 3، الاسم العربي الصافي للجهة الرئيسية فقط). "
             f'أرجع JSON بالشكل {{"entities": ["الجهة 1", "الجهة 2"]}} أو قائمة فارغة.\nالطلب: {prompt[:600]}',
             mode="fast",
         )
@@ -74,7 +103,6 @@ def fetch_real_logos(prompt: str) -> list[bytes]:
 
     logos: list[bytes] = []
     seen_hashes: set[int] = set()
-    banned_domains = ("instagram", "twitter", "x.com", "facebook", "linkedin", "youtube", "tiktok", "snapchat")
 
     for name in entities:
         try:
@@ -99,12 +127,14 @@ def fetch_real_logos(prompt: str) -> list[bytes]:
             continue
 
         try:
-            query = f'"{name}" official logo transparent png -instagram -twitter -facebook'
+            query = f'"{name}" official logo transparent png -template -vector -freepik -shutterstock'
             with DDGS() as ddgs:
-                imgs = list(ddgs.images(query, max_results=5))
+                imgs = list(ddgs.images(query, max_results=6))
             for item in imgs:
                 u = str(item.get("image") or item.get("url") or "")
-                if not u or any(b in u.lower() for b in banned_domains):
+                t = str(item.get("title") or "")
+                meta_low = f"{u} {t}".lower()
+                if not u or any(b in meta_low for b in BANNED_LOGO_TOKENS):
                     continue
                 r = requests.get(u, timeout=6, headers={"User-Agent": "Mozilla/5.0"})
                 if r.status_code == 200 and 3000 < len(r.content) < 2_000_000:
@@ -168,8 +198,9 @@ def build_unified_contract(topic: str, user_prompt: str) -> dict[str, Any]:
 
 
 def render_arabic_chart(title: str, metrics: list[dict[str, Any]], filename: str = "unified_chart.png") -> str:
-    plt.rcParams["font.sans-serif"] = ["Cairo", "Tajawal", "Amiri", "DejaVu Sans", "Arial"]
     plt.rcParams["axes.unicode_minus"] = False
+    fp_title = get_arabic_font_prop(size=13.5, weight="bold")
+    fp_axis = get_arabic_font_prop(size=10.5, weight="bold")
 
     labels = [ar_text(str(m.get("label", ""))) for m in metrics if isinstance(m, dict)]
     values: list[float] = []
@@ -188,8 +219,9 @@ def render_arabic_chart(title: str, metrics: list[dict[str, Any]], filename: str
     try:
         bars = ax.bar(labels, values, color=[colors[i % len(colors)] for i in range(len(labels))], width=0.48, zorder=3)
 
-        ax.set_title(ar_text(title), fontsize=13, fontweight="bold", pad=14, color="#0F172A")
-        ax.set_ylabel(ar_text("نسبة التحسن (%)"), fontsize=11, color="#334155")
+        ax.set_title(ar_text(title), fontproperties=fp_title, pad=14, color="#0F172A")
+        ax.set_ylabel(ar_text("نسبة التحسن (%)"), fontproperties=fp_axis, color="#334155")
+        ax.set_xticklabels(labels, fontproperties=fp_axis)
         max_v = max(values) if values else 100
         ax.set_ylim(0, (max_v * 1.2) if max_v > 0 else 100)
         ax.grid(axis="y", linestyle="--", alpha=0.4, zorder=0)
@@ -217,8 +249,6 @@ def render_arabic_chart(title: str, metrics: list[dict[str, Any]], filename: str
         plt.close(fig)
         plt.close("all")
         gc.collect()
-
-
 def set_rtl(paragraph: Any) -> None:
     paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     pPr = paragraph._p.get_or_add_pPr()
@@ -314,32 +344,10 @@ def add_unified_metrics_table(doc: Document, metrics: list[dict[str, Any]]) -> N
             _apply_ar_font(r, "Traditional Arabic", 13.0)
 
 
-def fetch_wikimedia_logo(entity_name: str) -> Optional[bytes]:
-    """جلب الشعار الرسمي للجهة من Wikimedia API الموثوقة دون حظر."""
-    try:
-        en_name = ai_ask(entity_name, "Translate this organization name to English only:", mode="fast").strip()
-        search_term = en_name if (en_name and 60 >= len(en_name) >= 2) else entity_name
-        resp = requests.get(
-            "https://wikimedia.org",
-            params={"action": "query", "generator": "search", "gsrsearch": f"{search_term} logo", "gsrnamespace": 6, "gsrlimit": 4, "prop": "imageinfo", "iiprop": "url", "format": "json"},
-            headers={"User-Agent": "AlbaraaAIOS/1.0"},
-            timeout=6,
-        )
-        pages = resp.json().get("query", {}).get("pages", {})
-        for page in pages.values():
-            url = next(iter(page.get("imageinfo", [])), {}).get("url", "")
-            if url.lower().endswith((".png", ".jpg", ".jpeg")):
-                img = requests.get(url, headers={"User-Agent": "AlbaraaAIOS/1.0"}, timeout=6)
-                if img.status_code == 200 and 2_000_000 >= len(img.content) >= 2000:
-                    return img.content
-    except Exception:
-        pass
-    return None
-
-
 def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
     """توليد مخطط معماري هندسي عربي احترافي للطبقات الست لمنظومة Albaraa-AI-OS."""
-
+    fp_title = get_arabic_font_prop(size=13.5, weight="bold")
+    fp_box = get_arabic_font_prop(size=11.0, weight="bold")
 
     layers = [
         ("1. طبقة القنوات والروبوتية (channels/)", "#0B192C"),
@@ -355,8 +363,7 @@ def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
         ax.axis("off")
         ax.set_title(
             ar_text("المعمارية الهندسية المتكاملة لطبقات منظومة Albaraa-AI-OS"),
-            fontsize=13.5,
-            fontweight="bold",
+            fontproperties=fp_title,
             pad=14,
             color="#0B192C",
         )
@@ -379,8 +386,7 @@ def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
                 y_pos - 0.032,
                 ar_text(title),
                 color="white",
-                fontsize=11,
-                fontweight="bold",
+                fontproperties=fp_box,
                 ha="center",
                 va="center",
                 transform=ax.transAxes,
@@ -403,6 +409,8 @@ def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
         plt.close(fig)
         plt.close("all")
         gc.collect()
+
+
 def audit_document_quality(sections: list[tuple[str, str, bool]]) -> dict[str, Any]:
     """تدقيق آلي للمحتوى البحثي للتأكد من خلوه من الهلوسة وتكرار الجداول والأخطاء العلمية."""
     issues: list[str] = []

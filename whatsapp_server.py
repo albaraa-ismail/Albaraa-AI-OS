@@ -23,15 +23,12 @@ SEEN: set[str] = set()
 LAST_TASK: dict[str, str] = {}
 _SCHEDULER_STARTED = False
 
-
 def _cdn(*parts: str) -> str:
     return "https" + ":" + "//" + "".join(parts)
-
 
 TW_CDN = _cdn("cdn.", "tailwindcss.com")
 CH_CDN = _cdn("cdn.", "jsdelivr.net", "/npm/chart.js")
 GF_CDN = _cdn("fonts.", "googleapis.com", "/css2?family=Cairo:wght@400;600;700&display=swap")
-
 
 def _ensure_scheduler() -> None:
     global _SCHEDULER_STARTED
@@ -43,7 +40,6 @@ def _ensure_scheduler() -> None:
         except Exception:
             pass
 
-
 def _mark_seen(mid: str) -> bool:
     if not mid:
         return False
@@ -53,7 +49,6 @@ def _mark_seen(mid: str) -> bool:
         SEEN.clear()
     SEEN.add(mid)
     return False
-
 
 def _enrich_for_tech_or_web(cid: str, task: str) -> str:
     """يغذي طلبات المواقع والبرامج والقدرات المتقدمة بأحدث المعلومات الهندسية والتقنية قبل البناء."""
@@ -66,12 +61,10 @@ def _enrich_for_tech_or_web(cid: str, task: str) -> str:
         pass
     return task
 
-
 def _get_record(record_id: int) -> Optional[dict[str, Any]]:
     res = sb("GET", "self_learning_logs", q=f"?id=eq.{record_id}")
     rec = next(iter(res), None) if isinstance(res, list) else res
     return rec if isinstance(rec, dict) else None
-
 
 def _handle_board_post(board: dict[str, Any], cols: list[str], rows: list[list[Any]]) -> tuple[list[str], list[list[Any]], str]:
     act = request.form.get("action")
@@ -102,7 +95,6 @@ def _handle_board_post(board: dict[str, Any], cols: list[str], rows: list[list[A
         return cols, rows, "⚠️ تعذر معالجة التعديل حالياً، يرجى المحاولة مرة أخرى."
     return cols, rows, ""
 
-
 def _extract_chart_metrics(rows: list[list[Any]]) -> tuple[list[str], list[float], float, float]:
     labels = [str(next(iter(r), "")) for r in rows[:12] if r]
     values: list[float] = []
@@ -120,6 +112,7 @@ def _extract_chart_metrics(rows: list[list[Any]]) -> tuple[list[str], list[float
     avg_val = round(sum(values) / len(values), 1) if values else 0.0
     max_val = max(values) if values else 0.0
     return labels, values, avg_val, max_val
+
 @app.route("/board/<int:bid>", methods=["GET", "POST"])
 def live_board(bid: int):
     record = _get_record(bid)
@@ -265,9 +258,26 @@ def live_site(sid: int):
 
 @app.route("/kpi")
 def kpi_dashboard():
-    logs = sb("GET", "kpi_logs", q="?order=id.desc&limit=50") or []
+    logs = sb("GET", "telemetry_kpis", q="?order=id.desc&limit=50") or []
     if not isinstance(logs, list):
         logs = []
+    rows_html = "".join(
+        f"<tr class='border-b border-slate-800'><td class='p-2'>{r.get('unit_used','')}</td>"
+        f"<td class='p-2'>{r.get('deliverable_type','')}</td>"
+        f"<td class='p-2'>{r.get('response_time_sec','')}s</td>"
+        f"<td class='p-2'>{r.get('time_saved_min','')}m</td></tr>"
+        for r in logs if isinstance(r, dict)
+    )
+    return (
+        f"<!DOCTYPE html><html dir='rtl' lang='ar'><head><meta charset='utf-8'><title>KPI</title>"
+        f"<script src='{TW_CDN}'></script></head><body class='bg-slate-950 text-white p-6'>"
+        f"<h1 class='text-2xl font-bold mb-4'>📊 مؤشرات الأداء الحية ({len(logs)})</h1>"
+        f"<table class='w-full text-right bg-slate-900 rounded-xl'><thead><tr class='bg-slate-800'>"
+        f"<th class='p-2'>الوحدة</th><th class='p-2'>المخرج</th><th class='p-2'>الزمن</th><th class='p-2'>الوقت الموفر</th>"
+        f"</tr></thead><tbody>{rows_html}</tbody></table></body></html>"
+    )
+
+
 HELP_MENU = (
     "📌 *الخدمات والقدرات المتكاملة (58 قدرة تنفيذية وحاكمة):*\n\n"
     "1️⃣ *مستندات Word وبحوث أكاديمية (حتى 40+ ورقة):* اكتب (تقرير وورد عن... أو بحث علمي شامل عن...)\n"
@@ -325,8 +335,6 @@ def _is_authorized(cid: str, sender: str) -> bool:
     if "@g.us" not in cid:
         return _is_owner(cid, sender)
     return False
-
-
 def _run_with_tip(fn, cid: str, task: str) -> None:
     fn(cid, task)
     send_msg(cid, "💡 *لتعديل هذا المخرج وإعادة إنتاجه فوراً وفق ملاحظتك، أرسل:*\n`تعديل: [اكتب التعديل المطلوب هنا]`")
@@ -334,16 +342,17 @@ def _run_with_tip(fn, cid: str, task: str) -> None:
 
 def _handle_admin_commands(cid: str, clean: str) -> bool:
     from core.auto_scheduler import approve_and_deploy_upgrade, get_proposal_code, propose_safe_upgrade, rollback_upgrade
-    if clean in ("فحص المفاتيح", "المفاتيح", "الرصيد"):
+    norm = clean.strip("() ")
+    if norm in ("فحص المفاتيح", "المفاتيح", "الرصيد"):
         send_msg(cid, "🔍 جاري فحص جميع المفاتيح والأرصدة المسجلة في النظام...")
         safe_run(lambda: send_msg(cid, inspect_api_keys_report()))
         return True
-    if clean.startswith("اقترح تطوير"):
-        topic = clean.replace("اقترح تطوير", "").strip() or "تحسين الأداء وإضافة ميزة جديدة"
+    if norm.startswith("اقترح تطوير"):
+        topic = norm.replace("اقترح تطوير", "").strip() or "تحسين الأداء وإضافة ميزة جديدة"
         send_msg(cid, "🔬 جاري البحث وتحليل السجلات لاقتراح تطوير برمجي آمن ومفحوص...")
         safe_run(propose_safe_upgrade, topic)
         return True
-    pid_str = "".join(filter(str.isdigit, clean))
+    pid_str = "".join(filter(str.isdigit, norm))
     actions = {
         "عرض كود ": lambda pid: send_msg(cid, get_proposal_code(pid)),
         "اعتماد التطوير ": lambda pid: send_msg(cid, approve_and_deploy_upgrade(pid)),
@@ -354,7 +363,7 @@ def _handle_admin_commands(cid: str, clean: str) -> bool:
         ),
     }
     for prefix, handler in actions.items():
-        if clean.startswith(prefix):
+        if norm.startswith(prefix):
             if pid_str:
                 handler(int(pid_str))
             return True
@@ -367,9 +376,10 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
     from multimodal.pro_capabilities import make_pdf_report, run_pro_capability
 
     clean = txt.strip()
+    unwrapped = clean.strip("() ")
     user_tag = sname.strip() if sname and sname.strip() != "User" else ("admin" if is_admin else "partner")
 
-    if clean in ("القائمة", "المساعدة", "الخدمات", "/help", "قدراتك", "ايش تقدر تسوي", "وش تقدر تسوي"):
+    if unwrapped in ("القائمة", "المساعدة", "الخدمات", "/help", "قدراتك", "ايش تقدر تسوي", "وش تقدر تسوي"):
         send_msg(cid, HELP_MENU)
         return
 
@@ -377,8 +387,8 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
         return
 
     for prefix in ("تعديل:", "ملاحظة:", "قاعدة:", "تغذية راجعة:"):
-        if clean.startswith(prefix):
-            note = clean[len(prefix):].strip()
+        if unwrapped.startswith(prefix):
+            note = unwrapped[len(prefix):].strip()
             if not note:
                 send_msg(cid, "⚠️ اكتب ملاحظتك بعد الكلمة المفتاحية، مثال:\n`تعديل: اجعل التقرير مختصراً مع إضافة أمثلة واقعية`")
                 return
@@ -399,7 +409,7 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
         safe_run(run_task, cid, clean, user_tag, sname)
         return
 
-    if any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية", "تدريب تعاوني", "40 ورقة", "40 صفحة", "مشروع تخرج")):
+    if any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية", "تدريب تعاوني", "بحث بديل", "40 ورقة", "40 صفحة", "مشروع تخرج")):
         safe_run(_run_with_tip, make_word, cid, clean)
         return
 
@@ -422,7 +432,6 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
         matched_handler(clean)
     else:
         safe_run(run_task, cid, clean, user_tag, sname)
-
 
 def _send_generated_image(cid: str, task: str) -> None:
     import requests

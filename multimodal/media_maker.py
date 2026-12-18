@@ -4,6 +4,7 @@ import os
 import re
 import uuid
 from io import BytesIO
+from typing import Any
 
 import edge_tts
 import numpy as np
@@ -18,6 +19,12 @@ from multimodal.pro_capabilities import send_file
 
 VOICE_TRIGGER_RE = re.compile(r"^(?:اقرأ بصوت نسائي|اقرأ بصوت|بصمة صوتية)[:\s]*")
 STICKER_TRIGGER_RE = re.compile(r"^(?:صمم ملصق|ملصق)[:\s]*")
+
+BANNED_LOGO_PATTERNS = (
+    "shutterstock", "freepik", "vecteezy", "istock", "dreamstime", "123rf", "depositphotos",
+    "template", "tagline", "company", "clipart", "vector", "placeholder", "sample", "mockup",
+    "instagram", "twitter", "facebook", "linkedin", "youtube", "tiktok", "snapchat",
+)
 
 
 def _cleanup_file(path: str) -> None:
@@ -58,7 +65,9 @@ def _is_valid_logo_image(img: Image.Image, title: str, url: str, entity_name: st
         return False
 
     meta_text = f"{title} {url}".lower()
-    if not any(k in meta_text for k in ("logo", "شعار", "brand", "emblem", "tvtc", "academy", "org", "gov", "edu")):
+    if any(bad in meta_text for bad in BANNED_LOGO_PATTERNS):
+        return False
+    if not any(k in meta_text for k in ("logo", "شعار", "brand", "emblem", "tvtc", "academy", "org", "gov", "edu", "aol")):
         return False
 
     rgba = img.convert("RGBA")
@@ -68,15 +77,13 @@ def _is_valid_logo_image(img: Image.Image, title: str, url: str, entity_name: st
         1 for c in corners if c[3] < 30 or (int(c[0]) > 235 and int(c[1]) > 235 and int(c[2]) > 235)
     )
     return clean_corners >= 3
-
-
 def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -> str | None:
     """تجلب الشعار من مكتبة الشعارات المحفوظة في Supabase أولاً، ثم Wikimedia، ثم الويب."""
     if not entity_name or not entity_name.strip():
         return None
     os.makedirs(save_dir, exist_ok=True)
     safe_name = "".join(c if c.isalnum() else "_" for c in entity_name.strip())
-    output_path = os.path.join(save_dir, f"{safe_name}_v2.png")
+    output_path = os.path.join(save_dir, f"{safe_name}_v3.png")
     if os.path.exists(output_path):
         return output_path
 
@@ -109,7 +116,10 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
                 or norm_ent in norm_key
                 or (ent_words and key_words and len(ent_words & key_words) >= 1)
             ):
-                raw_bytes = base64.b64decode(item.get("lesson_learned", ""))
+                val = str(item.get("lesson_learned", "")).strip()
+                if "," in val and val.startswith("data:image"):
+                    val = val.split(",", 1)[1]
+                raw_bytes = base64.b64decode(val)
                 img = Image.open(BytesIO(raw_bytes))
                 if img.mode != "RGBA":
                     img = _make_transparent_bg(img)
@@ -132,12 +142,12 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
     except Exception:
         pass
 
-    # 3. البديل الأخير: البحث الخارجي السريع
+    # 3. البديل الأخير: البحث الخارجي السريع المفلتر
     ua = UserAgent()
     headers = {"User-Agent": ua.random}
     queries = [
-        f"{entity_name} logo png",
-        f"شعار {entity_name} png",
+        f'"{entity_name}" official logo png -template -vector -freepik -shutterstock',
+        f'شعار "{entity_name}" الرسمي png',
     ]
 
     for query in queries:
@@ -166,10 +176,9 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
             continue
 
     return None
+    
 def fetch_topic_illustration(topic: str, save_dir: str = "/tmp/albaraa_visuals") -> str | None:
-    """
-    تجلب صورة توضيحية تقنية حقيقية عالية الجودة تناسب موضوع الشريحة أو البحث.
-    """
+    """تجلب صورة توضيحية تقنية حقيقية عالية الجودة تناسب موضوع الشريحة أو البحث."""
     if not topic or not topic.strip():
         return None
 
@@ -269,6 +278,7 @@ def make_sticker(cid: str, text_or_topic: str) -> None:
     draw.rounded_rectangle([20, 20, 492, 492], radius=60, outline=(255, 209, 102, 255), width=8)
     font = None
     for fp in (
+        "/tmp/Amiri-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     ):

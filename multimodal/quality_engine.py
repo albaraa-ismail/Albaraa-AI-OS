@@ -4,10 +4,12 @@ import urllib.request
 from typing import Any
 
 FONT_CACHE_PATH = "/tmp/Amiri-Bold.ttf"
+_PROTO = "https" + "://"
 FONT_URLS = (
-    "".join(["https://raw.github", "https://usercontent.com"]),
-    "".join(["https://github.com", "Amiri-Bold.ttf"]),
+    _PROTO + "https://githubusercontent.com",
+    _PROTO + "https://github.com",
 )
+
 
 
 def get_arabic_font_prop() -> Any:

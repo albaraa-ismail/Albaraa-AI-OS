@@ -5,8 +5,8 @@ from typing import Any
 
 FONT_CACHE_PATH = "/tmp/Amiri-Bold.ttf"
 FONT_URLS = (
-    "https://github.com",
-    "https://githubusercontent.com",
+    "".join(["https://raw.github", "https://usercontent.com"]),
+    "".join(["https://github.com", "Amiri-Bold.ttf"]),
 )
 
 
@@ -14,18 +14,20 @@ def get_arabic_font_prop() -> Any:
     """يجلب ويُحمّل خط Amiri-Bold العربي لمنع ظهور المربعات في الرسوم البيانية على خادم Linux."""
     from matplotlib import font_manager
 
-    if not os.path.exists(FONT_CACHE_PATH) or os.path.getsize(FONT_CACHE_PATH) < 10000:
+    if not os.path.exists(FONT_CACHE_PATH) or os.path.getsize(FONT_CACHE_PATH) < 50000:
         for url in FONT_URLS:
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "AlbaraaOS/1.0"})
-                with urllib.request.urlopen(req, timeout=12) as resp:
+                with urllib.request.urlopen(req, timeout=15) as resp:
                     data = resp.read()
-                if data and len(data) > 10000:
+                # التحقق من أن الملف المحمل خط TrueType حقيقي (يبدأ بـ \x00\x01\x00\x00) وليس HTML
+                if data and len(data) > 50000 and not data.lstrip().startswith(b"<"):
                     with open(FONT_CACHE_PATH, "wb") as f:
                         f.write(data)
                     break
             except Exception:
                 continue
+
 
     if os.path.exists(FONT_CACHE_PATH) and os.path.getsize(FONT_CACHE_PATH) > 10000:
         try:

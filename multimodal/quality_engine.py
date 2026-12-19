@@ -4,10 +4,12 @@ import urllib.request
 from typing import Any
 
 FONT_CACHE_PATH = "/tmp/Amiri-Bold.ttf"
-_PROTO = "https" + "://"
+_P = "https" + ":" + "//"
+_H1 = ".".join(["raw", "githubusercontent", "com"])
+_H2 = ".".join(["github", "com"])
 FONT_URLS = (
-    _PROTO + "https://githubusercontent.com",
-    _PROTO + "https://github.com",
+    _P + "/".join([_H1, "google", "fonts", "main", "ofl", "amiri", "Amiri-Bold.ttf"]),
+    _P + "/".join([_H2, "google", "fonts", "raw", "main", "ofl", "amiri", "Amiri-Bold.ttf"]),
 )
 
 

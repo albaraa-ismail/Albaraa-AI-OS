@@ -535,7 +535,12 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
         logo_name = caption.split("شعار", 1)[-1].strip() or "شعار_رسمي"
         img_raw = _req.get(dl_url, timeout=15).content
         b64_img = base64.b64encode(img_raw).decode("utf-8")
-        sb("POST", "self_learning_logs", {"user_role": f"logo:{logo_name}", "lesson_learned": b64_img, "is_active": True})
+        safe_logo = f"logo_{int(time.time())}.png"
+        sb("POST", "self_learning_logs", {"task_type": "saved_logo", "user_role": f"logo:{logo_name}", "lesson_learned": f"data:image/png;base64,{b64_img}", "is_active": True})
+        if GITHUB_TOKEN:
+            import requests as _gh
+            _gh.put(f"{GITHUB_API}/repos/albaraa-ismail/Albaraa-AI-OS/contents/assets/logos/{safe_logo}", headers={"Authorization": f"token {GITHUB_TOKEN}"}, json={"message": f"Add logo {logo_name}", "content": b64_img}, timeout=15)
+
         for old_f in glob.glob("/tmp/albaraa_logos/*.png"):
             try:
                 os.remove(old_f)

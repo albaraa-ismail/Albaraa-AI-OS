@@ -145,9 +145,17 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
     # 3. البديل الأخير: البحث الخارجي السريع المفلتر
     ua = UserAgent()
     headers = {"User-Agent": ua.random}
+    en_map = {
+        "أكاديمية التعلم": "Academy of Learning Saudi Arabia TVTC",
+        "المؤسسة العامة للتدريب التقني والمهني": "TVTC Technical and Vocational Training Corporation",
+        "رؤية 2030": "Saudi Vision 2030",
+        "وزارة التجارة": "Ministry of Commerce Saudi Arabia",
+        "هيئة الزكاة": "ZATCA Saudi Arabia",
+    }
+    en_hint = next((v for k, v in en_map.items() if k in entity_name), entity_name)
     queries = [
-        f'"{entity_name}" official logo png -template -vector -freepik -shutterstock',
-        f'شعار "{entity_name}" الرسمي png',
+        f'"{en_hint}" official logo png -template -vector -freepik -shutterstock',
+        f'"{entity_name}" شعار رسمي png',
     ]
 
     for query in queries:

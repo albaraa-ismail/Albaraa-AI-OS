@@ -796,6 +796,10 @@ def _sanitize_thesis_text(text: str, sec_title: str) -> str:
         (r"(?<!core/)\bconfig\.py\b", "core/config.py"),
         (r"6\s*فصول", "3 فصول"),
         (r"ستة\s*فصول", "ثلاثة فصول"),
+        (r"▪?\s*ملحوظة\s*:?\*?.*", ""),
+        (r"\\\[[\s\S]*?\\\]", "نسبة التحسن (%) = ((القيمة السابقة - القيمة الحالية) ÷ القيمة السابقة) × 100"),
+        (r"الهيئة العامة للبيانات الضخمة", "الهيئة السعودية للبيانات والذكاء الاصطناعي (سدايا)"),
+        (r"2025[‑\-]2026\s*هـ", "1448-1449هـ"),
     ]
     for pat, rep in replacements:
         cleaned = re.sub(pat, rep, cleaned, flags=re.IGNORECASE)

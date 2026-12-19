@@ -61,10 +61,10 @@ GEMINI_FAST_MODELS = ("gemini-2.5-flash-lite", "gemini-2.5-flash")
 GEMINI_DEEP_MODELS = ("gemini-2.5-pro", "gemini-2.5-flash")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
-    "groq_fast": (URLS["groq_chat"], "openai/gpt-oss-20b"),
-    "groq": (URLS["groq_chat"], "openai/gpt-oss-120b"),
-    "samba": (URLS["samba"], "gpt-oss-120b"),
-    "openrouter": (URLS["openrouter"], "openrouter/free"),
+    "groq_fast": (URLS["groq_chat"], "llama-3.1-8b-instant"),
+    "groq": (URLS["groq_chat"], "llama-3.3-70b-versatile"),
+    "samba": (URLS["samba"], "Meta-Llama-3.3-70B-Instruct"),
+    "openrouter": (URLS["openrouter"], "meta-llama/llama-3.3-70b-instruct:free"),
 }
 
 KEY_POOLS: dict[str, list[str]] = {

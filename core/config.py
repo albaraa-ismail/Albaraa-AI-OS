@@ -122,8 +122,9 @@ RESEARCH_CONSTRAINTS: str = f"""
 """
 
 
-def get_system_prompt_with_constraints(base_prompt: str) -> str:
+def get_system_prompt_with_constraints(base_prompt: str, is_academic: bool = True) -> str:
     """دمج موجه النظام الأساسي مع القيود الأكاديمية الصارمة لضمان دقة المخرجات."""
+    if not is_academic:
+        return base_prompt.strip()
     return f"{base_prompt.strip()}\n\n{RESEARCH_CONSTRAINTS.strip()}"
-
 

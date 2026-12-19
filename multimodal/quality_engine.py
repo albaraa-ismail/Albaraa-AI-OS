@@ -115,7 +115,7 @@ def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
             import arabic_reshaper
             from bidi.algorithm import get_display
 
-            return get_display(arabic_reshaper.reshape(t), base_dir="R")
+            return get_display(arabic_reshaper.reshape(t))
         except Exception:
             return t
 

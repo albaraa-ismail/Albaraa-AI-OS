@@ -1,173 +1,215 @@
 import ast
 import json
-import time
-import base64
+import os
+import re
 import threading
+import time
+import urllib.request
+import uuid
 from datetime import datetime
-from typing import Any, Optional
-import requests
+from typing import Any
 
-from core.config import ADMIN_PHONE, GITHUB_API, GITHUB_REPO, GITHUB_TOKEN, RIYADH_TZ
-from core.core_ai import ai_ask_json, sb
+from core.config import ADMIN_PHONE, GITHUB_API, GITHUB_TOKEN, RENDER_URL, RIYADH_TZ
+from core.core_ai import ai_ask_json, sb, send_msg
 from core.event_bus import BUS
-from core.orchestrator import send_msg
-from telemetry.evolution_engine import analyze_system_evolution, check_due_reminders
 
-_SCHEDULER_STARTED = False
+UPGRADABLE_FILES = {
+    "whatsapp_server.py",
+    "core/config.py",
+    "core/core_ai.py",
+    "core/orchestrator.py",
+    "core/auto_scheduler.py",
+    "intelligence/research_agent.py",
+    "intelligence/memory_engine.py",
+    "intelligence/learning_agent.py",
+    "intelligence/builder_agent.py",
+    "multimodal/office_tools.py",
+    "multimodal/media_maker.py",
+    "multimodal/pro_capabilities.py",
+    "multimodal/quality_engine.py",
+    "security/safe_guard.py",
+    "telemetry/evolution_engine.py",
+}
 
 
-def _gh_headers() -> dict[str, str]:
-    return {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
-
-
-def _gh_url(path: str) -> str:
-    return f"{GITHUB_API}/repos/{GITHUB_REPO}/contents/{path.strip()}"
-
-
-def _first_record(data: Any) -> Optional[dict[str, Any]]:
-    item = next(iter(data), None) if isinstance(data, list) else data
-    return item if isinstance(item, dict) else None
-
-
-def _load_proposal(pid: int) -> Optional[dict[str, Any]]:
-    rec = _first_record(sb("GET", "self_learning_logs", q=f"?id=eq.{pid}"))
-    if not rec:
-        return None
+def _validate_python_ast(code_str: str) -> tuple[bool, str]:
     try:
-        return json.loads(rec.get("lesson_learned", "{}"))
-    except Exception:
-        return None
-
-
-def _get_gh_file(target_file: str) -> tuple[str, Optional[str]]:
-    res = requests.get(_gh_url(target_file), headers=_gh_headers(), timeout=15)
-    if res.status_code == 200:
-        data = res.json()
-        return base64.b64decode(data.get("content", "")).decode("utf-8", errors="ignore"), data.get("sha")
-    return "", None
-
-
-def _push_gh_file(target_file: str, content: str, msg: str, sha: Optional[str] = None) -> int:
-    payload: dict[str, Any] = {"message": msg, "content": base64.b64encode(content.encode("utf-8")).decode("utf-8")}
-    if sha:
-        payload["sha"] = sha
-    return requests.put(_gh_url(target_file), headers=_gh_headers(), json=payload, timeout=20).status_code
-
-
-def propose_safe_upgrade(topic: str = "تحسين سرعة الاستجابة وجودة المخرجات") -> None:
-    if not ADMIN_PHONE:
-        return
-    logs = sb("GET", "self_learning_logs", q="?order=id.desc&limit=10") or []
-    notes = "\n".join(str(x.get("lesson_learned", ""))[:120] for x in logs if isinstance(x, dict))
-
-    prompt = (
-        f"بناء على السجل:\n{notes}\nالهدف: {topic}\n"
-        "اقترح دالة بايثون مساعدة مستقلة وآمنة دون حذف أي دالة قائمة.\n"
-        'أرجع JSON فقط: {"title": "عنوان", "target_file": "multimodal/pro_capabilities.py", '
-        '"risk_level": "منخفض جدا", "new_libs": "لا يوجد", "summary": "شرح", "code": "كود بايثون صالح"}'
-    )
-    prop = ai_ask_json(prompt, "أنت مهندس برمجيات بايثون خبير. اكتب كودا نظيفا وآمنا.", mode="general")
-    if not isinstance(prop, dict) or not prop.get("code"):
-        return
-
-    code_body = str(prop["code"]).replace("```python", "").replace("```", "").strip()
-    try:
-        ast.parse(code_body)
-        prop["ast_status"] = "اجتاز فحص AST بنجاح 100%"
+        ast.parse(code_str)
+        return True, "AST_VALID"
     except SyntaxError as exc:
-        print(f"AST Rejected: L{exc.lineno} - {exc.msg}", flush=True)
-        return
+        return False, f"SyntaxError at line {exc.lineno}: {exc.msg}"
 
-    prop["code"] = code_body
-    saved = sb(
+
+def propose_system_upgrade(admin_note: str = "") -> str:
+    """توليد مقترح تطوير برمجي آمن ومفحوص نحوياً عبر AST بانتظار موافقة المشرف."""
+    prompt = (
+        f"ملاحظة المشرف: {admin_note or 'تحسين الأداء العام والاستقرار'}\n"
+        f"الملفات القابلة للتطوير: {', '.join(sorted(UPGRADABLE_FILES))}\n"
+        'اقترح تحسيناً برمجياً محدداً وآمناً. أرجع JSON فقط بالصيغة:\n'
+        '{"target_file": "مسار_الملف", "title": "عنوان التطوير", "summary": "شرح الفائدة", "risk_level": "low", "new_code": "الكود الكامل المحدث للملف"}'
+    )
+    prop = ai_ask_json(
+        prompt,
+        "أنت مهندس معماري لأنظمة الذكاء الاصطناعي تكتب كود Python نظيفاً، آمناً، وكاملاً دون اختصارات.",
+        mode="coding",
+    )
+    if not isinstance(prop, dict) or not prop.get("target_file") or not prop.get("new_code"):
+        return "⚠ تعذر توليد مقترح تطوير مكتمل حالياً. حاول تحديد الهدف بوضوح أكثر."
+
+    target = str(prop.get("target_file", "")).strip()
+    if target not in UPGRADABLE_FILES:
+        return f"🚫 تم رفض المقترح أمنياً: الملف `{target}` خارج نطاق الملفات المسموح بتعديلها."
+
+    code = str(prop.get("new_code", "")).strip()
+    if code.startswith("```"):
+        code = re.sub(r"^```(?:python)?\s*|\s*```$", "", code, flags=re.IGNORECASE).strip()
+
+    ok_ast, ast_msg = _validate_python_ast(code)
+    if not ok_ast:
+        return f"🚫 فشل الفحص النحوي التلقائي (AST Gate) للمقترح: {ast_msg}"
+
+    pid = f"UPG-{uuid.uuid4().hex[:6].upper()}"
+    sb(
         "POST",
         "self_learning_logs",
-        {"user_role": "evolution_proposal", "lesson_learned": json.dumps(prop, ensure_ascii=False), "is_active": True},
+        {
+            "user_role": f"upgrade_proposal:{pid}",
+            "task_type": "upgrade_proposal",
+            "lesson_learned": json.dumps(
+                {
+                    "id": pid,
+                    "target_file": target,
+                    "title": prop.get("title", "تحسين النظام"),
+                    "summary": prop.get("summary", ""),
+                    "risk_level": prop.get("risk_level", "low"),
+                    "new_code": code,
+                    "status": "pending",
+                },
+                ensure_ascii=False,
+            ),
+            "is_active": True,
+        },
     )
-    rec = _first_record(saved)
-    pid = rec.get("id", 0) if rec else 0
-    if not pid:
-        return
-
-    send_msg(
-        f"{ADMIN_PHONE}@c.us",
-        f"🛡️ *مقترح تطوير ذاتي جاهز (✅ AST)*\n• *الرقم:* `{pid}` | *العنوان:* {prop.get('title')}\n"
-        f"• *الملف:* `{prop.get('target_file')}` | *المخاطرة:* {prop.get('risk_level')}\n"
-        f"• *التفاصيل:* {prop.get('summary')}\n\n"
-        f"📄 `عرض كود {pid}` | ✅ `اعتماد التطوير {pid}` | ❌ `رفض التطوير {pid}`",
-    )
-
-
-def get_proposal_code(pid: int) -> str:
-    prop = _load_proposal(pid)
-    if not prop:
-        return "⚠️ لم يتم العثور على مقترح التطوير المطلوب."
-    return f"📄 *كود التطوير #{pid} (`{prop.get('target_file')}`):*\n```python\n{prop.get('code', '')}\n```"
-
-
-def approve_and_deploy_upgrade(pid: int) -> str:
+    BUS.publish("system.upgrade_proposed", {"id": pid, "target": target})
+    if ADMIN_PHONE:
+        send_msg(
+            f"{ADMIN_PHONE}@c.us",
+            f"🛡 *مقترح تطوير ذاتي جاهز (✅ AST)*\n"
+            f"• *الرقم:* `{pid}` | *العنوان:* {prop.get('title')}\n"
+            f"• *الملف:* `{target}` | *المخاطرة:* {prop.get('risk_level')}\n"
+            f"• *التفاصيل:* {prop.get('summary')}\n\n"
+            f"📄 `عرض كود {pid}` | ✅ `اعتماد التطوير {pid}` | ❌ `رفض التطوير {pid}`",
+        )
+    return f"✅ تم توليد وفحص المقترح `{pid}` بنجاح وإرساله للمشرف للاعتماد."
+def _push_file_to_github(path: str, content: str, message: str) -> tuple[bool, str]:
     if not GITHUB_TOKEN:
-        return "⚠️ متغير `GITHUB_TOKEN` غير مضبوط في Render."
-    prop = _load_proposal(pid)
-    if not prop:
-        return "⚠️ لم يتم العثور على مقترح التطوير."
+        return False, "GITHUB_TOKEN غير مضبوط"
+    url = f"{GITHUB_API}/repos/albaraa-ismail/Albaraa-AI-OS/contents/{path}"
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "Albaraa-AI-OS",
+    }
+    sha = None
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            sha = json.loads(resp.read().decode("utf-8")).get("sha")
+    except Exception:
+        sha = None
+
+    import base64
+
+    payload: dict[str, Any] = {
+        "message": message,
+        "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+    }
+    if sha:
+        payload["sha"] = sha
 
     try:
-        target = prop.get("target_file", "multimodal/pro_capabilities.py").strip()
-        old_content, sha = _get_gh_file(target)
-        prop["backup_content"] = old_content
-        sb("PATCH", "self_learning_logs", {"lesson_learned": json.dumps(prop, ensure_ascii=False)}, q=f"?id=eq.{pid}")
-
-        merged = f"{old_content}\n\n# --- Auto-Approved Upgrade #{pid} ---\n{prop.get('code', '')}\n"
-        status = _push_gh_file(target, merged, f"Approved Upgrade #{pid}: {prop.get('title', '')}", sha)
-        if status in (200, 201):
-            return f"✅ *تم تثبيت التطوير #{pid} في `{target}` بنجاح!*\n↩️ للتراجع: `تراجع عن التطوير {pid}`"
-        return f"⚠️ فشل التحديث على GitHub (رمز: {status})."
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={**headers, "Content-Type": "application/json"},
+            method="PUT",
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return resp.status in (200, 201), f"HTTP {resp.status}"
     except Exception as exc:
-        return f"⚠️ خطأ أثناء التثبيت: {exc}"
+        return False, str(exc)
 
 
-def rollback_upgrade(pid: int) -> str:
-    if not GITHUB_TOKEN:
-        return "⚠️ متغير `GITHUB_TOKEN` غير مضبوط في Render."
-    prop = _load_proposal(pid)
-    if not prop or prop.get("backup_content") is None:
-        return "⚠️ لا توجد نسخة احتياطية محفوظة لهذا التطوير."
+def apply_approved_upgrade(pid: str, approve: bool = True) -> str:
+    pid = pid.strip().upper()
+    rows = sb("GET", "self_learning_logs", q=f"?user_role=eq.upgrade_proposal:{pid}&limit=1") or []
+    if not isinstance(rows, list) or not rows:
+        return f"⚠ لم يتم العثور على مقترح بالرقم `{pid}`."
 
-    target = prop.get("target_file", "")
-    _, sha = _get_gh_file(target)
-    status = _push_gh_file(target, prop["backup_content"], f"Rollback Upgrade #{pid}", sha)
-    return f"↩️ *تمت استعادة النسخة السابقة للملف `{target}`.*" if status in (200, 201) else f"⚠️ فشل التراجع ({status})."
+    row = rows[0]
+    try:
+        data = json.loads(row.get("lesson_learned", "{}"))
+    except Exception:
+        return "⚠ بيانات المقترح تالفة."
+
+    if not approve:
+        sb("PATCH", "self_learning_logs", {"is_active": False}, q=f"?id=eq.{row.get('id')}")
+        return f"❌ تم رفض وإلغاء المقترح `{pid}`."
+
+    target = data.get("target_file", "")
+    code = data.get("new_code", "")
+    ok_ast, msg = _validate_python_ast(code)
+    if not ok_ast:
+        return f"🚫 تعذر التطبيق بسبب فشل فحص AST: {msg}"
+
+    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+    with open(target, "w", encoding="utf-8") as f:
+        f.write(code)
+
+    gh_ok, gh_msg = _push_file_to_github(target, code, f"Self-Evolution {pid}: {data.get('title', 'upgrade')}")
+    sb("PATCH", "self_learning_logs", {"is_active": False}, q=f"?id=eq.{row.get('id')}")
+    BUS.publish("system.upgrade_applied", {"id": pid, "target": target, "github": gh_ok})
+    return (
+        f"🚀 *تم اعتماد وتطبيق التطوير `{pid}` بنجاح!*\n"
+        f"• *الملف المحدث:* `{target}`\n"
+        f"• *المزامنة مع GitHub:* {'✅ تم الرفع' if gh_ok else f'⚠ محلي فقط ({gh_msg})'}"
+    )
 
 
 def _scheduler_loop() -> None:
-    admin_cid = f"{ADMIN_PHONE}@c.us" if ADMIN_PHONE else ""
-    last_report = ""
+    last_daily_report = ""
     while True:
         try:
+            from telemetry.evolution_engine import analyze_system_evolution, check_due_reminders
+
+            for rem in check_due_reminders():
+                if rem.get("cid") and rem.get("text"):
+                    send_msg(rem["cid"], f"⏰ *تذكير مجدول:*\n{rem['text']}")
+
             now = datetime.now(RIYADH_TZ)
-            for item in check_due_reminders():
-                if target := (item.get("cid") or admin_cid):
-                    send_msg(target, f"⏰ *تذكير مجدول:*\n{item.get('text', '')}")
-                    BUS.publish("scheduler.reminder_sent", {"cid": target})
+            today_key = now.strftime("%Y-%m-%d")
+            if now.hour == 21 and now.minute == 0 and last_daily_report != today_key:
+                last_daily_report = today_key
+                if ADMIN_PHONE:
+                    report = analyze_system_evolution()
+                    send_msg(f"{ADMIN_PHONE}@c.us", report)
 
-            today = now.strftime("%Y-%m-%d")
-            if now.hour == 9 and now.minute < 5 and last_report != today:
-                last_report = today
-                if admin_cid and (report := analyze_system_evolution()):
-                    send_msg(admin_cid, report)
-                    BUS.publish("scheduler.daily_report_sent", {"date": today})
-                propose_safe_upgrade()
-        except Exception as exc:
-            print(f"Scheduler Err: {exc}", flush=True)
-        time.sleep(55)
+            if RENDER_URL:
+                try:
+                    urllib.request.urlopen(f"{RENDER_URL.rstrip('/')}/health", timeout=8)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        time.sleep(45)
 
 
-def start_scheduler() -> Optional[threading.Thread]:
-    global _SCHEDULER_STARTED
-    if _SCHEDULER_STARTED:
-        return None
-    _SCHEDULER_STARTED = True
-    thread = threading.Thread(target=_scheduler_loop, daemon=True)
-    thread.start()
-    return thread
+_STARTED = False
+
+
+def start_background_scheduler() -> None:
+    global _STARTED
+    if _STARTED:
+        return
+    _STARTED = True
+    threading.Thread(target=_scheduler_loop, daemon=True).start()

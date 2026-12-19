@@ -537,16 +537,17 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
         b64_img = base64.b64encode(img_raw).decode("utf-8")
         safe_logo = f"logo_{int(time.time())}.png"
         sb("POST", "self_learning_logs", {"task_type": "saved_logo", "user_role": f"logo:{logo_name}", "lesson_learned": f"data:image/png;base64,{b64_img}", "is_active": True})
+        gh_status = "⚠️ (مؤقت - أضف GITHUB_TOKEN للحفظ الدائم)"
         if GITHUB_TOKEN:
             import requests as _gh
-            _gh.put(f"{GITHUB_API}/repos/albaraa-ismail/Albaraa-AI-OS/contents/assets/logos/{safe_logo}", headers={"Authorization": f"token {GITHUB_TOKEN}"}, json={"message": f"Add logo {logo_name}", "content": b64_img}, timeout=15)
-
+            resp = _gh.put(f"{GITHUB_API}/repos/albaraa-ismail/Albaraa-AI-OS/contents/assets/logos/{safe_logo}", headers={"Authorization": f"Bearer {GITHUB_TOKEN}"}, json={"message": f"Add logo {logo_name}", "content": b64_img}, timeout=15)
+            gh_status = "✅ (محفوظ للأبد في GitHub)" if resp.status_code in (200, 201) else f"❌ (خطأ GitHub: {resp.status_code})"
         for old_f in glob.glob("/tmp/albaraa_logos/*.png"):
             try:
                 os.remove(old_f)
             except OSError:
                 pass
-        send_msg(cid, f"✅ تم حفظ الشعار باسم: *{logo_name}* وتحديث الكاش المحلي بنجاح.")
+        send_msg(cid, f"✅ تم حفظ الشعار باسم: *{logo_name}* {gh_status}")
         return
 
     send_msg(cid, "👁 جاري قراءة وتحليل المرفق بدقة واستخراج كافة المتطلبات...")

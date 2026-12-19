@@ -56,7 +56,7 @@ def _ar_text(text: Any, max_len: int = 0) -> str:
         from bidi.algorithm import get_display
 
         reshaped = arabic_reshaper.reshape(s)
-        return get_display(reshaped, base_dir="R")
+        return get_display(reshaped)
     except Exception:
         return s
 

@@ -21,3 +21,4 @@ pendulum
 hijridate
 beautifulsoup4
 lxml
+fake-useragent

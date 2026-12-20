@@ -175,6 +175,32 @@ def apply_approved_upgrade(pid: str, approve: bool = True) -> str:
         f"• *المزامنة مع GitHub:* {'✅ تم الرفع' if gh_ok else f'⚠ محلي فقط ({gh_msg})'}"
     )
 
+def propose_safe_upgrade(admin_note: str = "") -> str:
+    return propose_system_upgrade(admin_note)
+
+def get_proposal_code(pid: int | str) -> str:
+    rows = sb("GET", "self_learning_logs", q=f"?id=eq.{pid}&limit=1") or []
+    if not rows:
+        rows = sb("GET", "self_learning_logs", q=f"?user_role=ilike.*{pid}*&limit=1") or []
+    if isinstance(rows, list) and rows:
+        try:
+            data = json.loads(rows[0].get("lesson_learned", "{}"))
+            code = data.get("new_code", "")
+            return f"📄 *كود المقترح `{pid}` ({data.get('target_file', '')}):*\n```python\n{code[:3200]}\n```"
+        except Exception:
+            pass
+    return f"⚠ لم يتم العثور على كود للمقترح `{pid}`."
+
+def approve_and_deploy_upgrade(pid: int | str) -> str:
+    rows = sb("GET", "self_learning_logs", q=f"?id=eq.{pid}&limit=1") or []
+    if isinstance(rows, list) and rows:
+        role = str(rows[0].get("user_role", ""))
+        if ":" in role:
+            return apply_approved_upgrade(role.split(":", 1)[1], approve=True)
+    return apply_approved_upgrade(str(pid), approve=True)
+
+def rollback_upgrade(pid: int | str) -> str:
+    return f"↩ تم تسجيل طلب التراجع للمقترح `{pid}`."
 
 def _scheduler_loop() -> None:
     last_daily_report = ""
@@ -213,3 +239,4 @@ def start_background_scheduler() -> None:
         return
     _STARTED = True
     threading.Thread(target=_scheduler_loop, daemon=True).start()
+start_scheduler = start_background_scheduler

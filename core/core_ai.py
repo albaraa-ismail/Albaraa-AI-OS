@@ -37,6 +37,41 @@ FAST_TIMEOUT = 25
 DEEP_TIMEOUT = 65
 DEEP_MODES = {"office", "reasoning", "coding", "agent_deep", "arabic"}
 
+# --- تحميل وتحديث المفاتيح الجديدة من متغيرات البيئة مباشرة ---
+MISTRAL_KEYS: list[str] = [
+    k.strip()
+    for k in (
+        os.getenv("MISTRAL_API_KEY", ""),
+        os.getenv("MISTRAL_API_KEY_1", ""),
+        os.getenv("MISTRAL_API_KEY_2", ""),
+    )
+    if k.strip()
+]
+
+UPDATED_OR_KEYS: list[str] = list(
+    dict.fromkeys(
+        list(OR_KEYS)
+        + [
+            k.strip()
+            for k in (
+                os.getenv("OPENROUTER_API_KEY", ""),
+                os.getenv("OPENROUTER_API_KEY_1", ""),
+                os.getenv("OPENROUTER_API_KEY_2", ""),
+            )
+            if k.strip()
+        ]
+    )
+)
+
+CF_ACCOUNTS: list[tuple[str, str]] = []
+for idx in ("", "_1", "_2", "_3"):
+    acc = os.getenv(f"CLOUDFLARE_ACCOUNT_ID{idx}", "").strip()
+    tok = os.getenv(f"CLOUDFLARE_API_TOKEN{idx}", "").strip()
+    if acc and tok:
+        CF_ACCOUNTS.append((acc, tok))
+if not CF_ACCOUNTS and CF_ACCOUNT and CF_TOKEN:
+    CF_ACCOUNTS.append((CF_ACCOUNT, CF_TOKEN))
+
 GEMINI_BASE_URL = URLS["gemini"]
 GEM_KEY = next(iter(GEM_KEYS), "")
 _rotated = rotated_keys
@@ -47,24 +82,30 @@ DISK_CACHE_DIR.mkdir(exist_ok=True)
 DISK_CACHE_FILE = DISK_CACHE_DIR / "dev_ai_cache.json"
 
 MODE_ROUTING: dict[str, list[str]] = {
-    "agent_fast": ["groq_fast", "samba", "cloudflare", "openrouter"],
-    "fast": ["groq_fast", "samba", "cloudflare", "openrouter"],
-    "agent_deep": ["gemini_deep", "groq", "samba", "cohere", "openrouter"],
-    "arabic": ["groq", "gemini_deep", "cohere", "samba", "openrouter"],
-    "general": ["groq", "gemini", "samba", "cohere", "openrouter"],
-    "reasoning": ["groq", "gemini_deep", "samba", "cohere", "openrouter"],
-    "coding": ["gemini_deep", "groq", "samba", "openrouter"],
-    "office": ["groq", "gemini_deep", "samba", "cohere", "openrouter"],
+    "agent_fast": ["groq_fast", "mistral_fast", "cloudflare", "openrouter", "samba"],
+    "fast": ["groq_fast", "mistral_fast", "cloudflare", "openrouter", "samba"],
+    "agent_deep": ["gemini_deep", "mistral", "groq", "openrouter", "cohere", "samba"],
+    "arabic": ["groq", "gemini_deep", "mistral", "cohere", "openrouter", "samba"],
+    "general": ["groq", "gemini", "mistral", "openrouter", "cohere", "samba"],
+    "reasoning": ["gemini_deep", "mistral", "groq", "openrouter", "cohere", "samba"],
+    "coding": ["gemini_deep", "mistral_code", "groq", "openrouter", "samba"],
+    "office": ["groq", "gemini_deep", "mistral", "cohere", "openrouter", "samba"],
 }
 
 GEMINI_FAST_MODELS = ("gemini-2.5-flash-lite", "gemini-2.5-flash")
 GEMINI_DEEP_MODELS = ("gemini-2.5-pro", "gemini-2.5-flash")
 
+MISTRAL_CHAT_URL = URLS.get("mistral", "https://mistral.ai")
+OPENROUTER_CHAT_URL = URLS.get("openrouter", "https://openrouter.ai")
+
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
     "groq_fast": (URLS["groq_chat"], "llama-3.1-8b-instant"),
     "groq": (URLS["groq_chat"], "llama-3.3-70b-versatile"),
     "samba": (URLS["samba"], "Meta-Llama-3.3-70B-Instruct"),
-    "openrouter": (URLS["openrouter"], "meta-llama/llama-3.3-70b-instruct:free"),
+    "openrouter": (OPENROUTER_CHAT_URL, "openrouter/free"),
+    "mistral_fast": (MISTRAL_CHAT_URL, "mistral-small-latest"),
+    "mistral": (MISTRAL_CHAT_URL, "mistral-large-latest"),
+    "mistral_code": (MISTRAL_CHAT_URL, "codestral-latest"),
 }
 
 KEY_POOLS: dict[str, list[str]] = {
@@ -74,7 +115,10 @@ KEY_POOLS: dict[str, list[str]] = {
     "groq": GROQ_KEYS,
     "samba": SAMBA_KEYS,
     "cohere": COHERE_KEYS,
-    "openrouter": OR_KEYS,
+    "openrouter": UPDATED_OR_KEYS,
+    "mistral_fast": MISTRAL_KEYS,
+    "mistral": MISTRAL_KEYS,
+    "mistral_code": MISTRAL_KEYS,
 }
 
 NO_BRANDING_RULE = (
@@ -109,6 +153,8 @@ def _set_disk_cache(key: str, value: str) -> None:
         DISK_CACHE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
+
+
 def _sanitize_output(text: str, user_prompt: str) -> str:
     if not text:
         return text
@@ -119,8 +165,6 @@ def _sanitize_output(text: str, user_prompt: str) -> str:
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
     text = re.sub(r"</?(?:ul|ol|li|b|strong|i|em|p|div|span|h[1-6])[^>]*>", "", text, flags=re.I)
     return text.strip()
-
-
 def _url(*parts: str) -> str:
     return "https" + ":" + "//" + "".join(parts)
 
@@ -257,7 +301,12 @@ def _ask_openai_compat(
     if provider == "openrouter":
         headers["HTTP-Referer"] = "https://onrender.com"
         headers["X-Title"] = "ResearchEngine"
-    payload = {"model": model, "messages": _messages(prompt, system), "temperature": temp, "max_tokens": min(max_tokens, 32768)}
+    payload = {
+        "model": model,
+        "messages": _messages(prompt, system),
+        "temperature": temp,
+        "max_tokens": min(max_tokens, 32768),
+    }
     data, status = _post(url, payload, headers, provider, timeout=timeout)
     try:
         choices = (data or {}).get("choices") or []
@@ -343,21 +392,33 @@ def _ask_cohere(
 
 
 def _ask_cloudflare(prompt: str, system: str, temp: float, timeout: int = FAST_TIMEOUT) -> Optional[str]:
-    if not CF_ACCOUNT or not CF_TOKEN or not URLS.get("cloudflare"):
+    if not CF_ACCOUNTS:
         return None
-    headers = {"Authorization": f"Bearer {CF_TOKEN}", "Content-Type": "application/json"}
-    data, _ = _post(
-        URLS["cloudflare"],
-        {"messages": _messages(prompt, system), "temperature": temp},
-        headers,
-        "cloudflare",
-        timeout=timeout,
-    )
-    try:
-        resp = (data or {}).get("result", {}).get("response")
-        return resp.strip() if isinstance(resp, str) and resp.strip() else None
-    except AttributeError:
-        return None
+    cf_model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    for idx, (acc_id, token) in enumerate(CF_ACCOUNTS, 1):
+        tag = f"cloudflare#{idx}:{acc_id[:6]}"
+        if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(tag):
+            continue
+        url = f"https://cloudflare.com{acc_id}/ai/run/{cf_model}"
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        data, status = _post(
+            url,
+            {"messages": _messages(prompt, system), "temperature": temp},
+            headers,
+            tag,
+            timeout=timeout,
+        )
+        try:
+            resp = (data or {}).get("result", {}).get("response")
+            if isinstance(resp, str) and resp.strip():
+                if hasattr(FAILOVER, "record_success"):
+                    FAILOVER.record_success(tag)
+                return resp.strip()
+        except AttributeError:
+            pass
+        if status in (401, 403, 429) and hasattr(FAILOVER, "record_failure"):
+            FAILOVER.record_failure(tag)
+    return None
 def _call_provider(
     provider: str,
     prompt: str,
@@ -439,33 +500,57 @@ def ai_ask(
 
 
 def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "") -> Optional[str]:
-    if not GEM_KEYS:
-        return None
     b64_data = base64.b64encode(image_bytes).decode("utf-8")
-    payload: dict[str, Any] = {
-        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": mime_type, "data": b64_data}}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
-    }
 
-    if system:
-        payload["systemInstruction"] = {"parts": [{"text": system}]}
+    if GEM_KEYS:
+        payload: dict[str, Any] = {
+            "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": mime_type, "data": b64_data}}]}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
+        }
+        if system:
+            payload["systemInstruction"] = {"parts": [{"text": system}]}
 
-    for key in _rotated(GEM_KEYS):
-        for model in GEMINI_FAST_MODELS:
-            data, status = _post(f"{URLS['gemini']}{model}:generateContent?key={key}", payload, tag=f"vision:{model}")
-            try:
-                candidates = (data or {}).get("candidates") or []
-                first_cand = next(iter(candidates), {})
-                parts = first_cand.get("content", {}).get("parts") or []
-                first_part = next(iter(parts), {})
-                text = first_part.get("text", "")
-                if isinstance(text, str) and text.strip():
-                    return text.strip()
-            except (TypeError, AttributeError):
-                pass
-            if status in (429, 503):
-                time.sleep(1.0)
+        for key in _rotated(GEM_KEYS):
+            for model in GEMINI_FAST_MODELS:
+                data, status = _post(f"{URLS['gemini']}{model}:generateContent?key={key}", payload, tag=f"vision:{model}")
+                try:
+                    candidates = (data or {}).get("candidates") or []
+                    first_cand = next(iter(candidates), {})
+                    parts = first_cand.get("content", {}).get("parts") or []
+                    first_part = next(iter(parts), {})
+                    text = first_part.get("text", "")
+                    if isinstance(text, str) and text.strip():
+                        return text.strip()
+                except (TypeError, AttributeError):
+                    pass
+                if status in (429, 503):
+                    time.sleep(1.0)
+
+    # احتياطي تحليل الصور عبر Mistral Pixtral إذا انشغلت مفاتيح Gemini
+    for m_key in _rotated(MISTRAL_KEYS):
+        headers = {"Authorization": f"Bearer {m_key}", "Content-Type": "application/json"}
+        msgs: list[dict[str, Any]] = []
+        if system:
+            msgs.append({"role": "system", "content": system})
+        msgs.append({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": f"data:{mime_type};base64,{b64_data}"},
+            ],
+        })
+        m_payload = {"model": "pixtral-12b-2409", "messages": msgs, "temperature": 0.2, "max_tokens": 4096}
+        data, _ = _post(MISTRAL_CHAT_URL, m_payload, headers, "vision:mistral", timeout=DEEP_TIMEOUT)
+        try:
+            choices = (data or {}).get("choices") or []
+            content = next(iter(choices), {}).get("message", {}).get("content", "")
+            if isinstance(content, str) and content.strip():
+                return content.strip()
+        except (TypeError, AttributeError):
+            pass
+
     return None
+
 def ai_generate_image(prompt: str) -> Optional[bytes]:
     if any(k in prompt.lower() for k in ("غلاف", "cover")):
         return None
@@ -477,10 +562,15 @@ def ai_generate_image(prompt: str) -> Optional[bytes]:
     )
     en_prompt = prompt if "عذراً، جميع محركات" in translated else translated
 
-    cf_img_url = URLS.get("cf_image")
-    if cf_img_url and CF_TOKEN:
+    for acc_id, token in CF_ACCOUNTS:
+        cf_img_url = URLS.get("cf_image") or f"https://cloudflare.com{acc_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
         try:
-            res = SESSION.post(cf_img_url, headers={"Authorization": f"Bearer {CF_TOKEN}"}, json={"prompt": en_prompt}, timeout=35)
+            res = SESSION.post(
+                cf_img_url,
+                headers={"Authorization": f"Bearer {token}"},
+                json={"prompt": en_prompt},
+                timeout=35,
+            )
             if res.status_code == 200 and res.content:
                 if "application/json" in res.headers.get("Content-Type", ""):
                     img_b64 = res.json().get("result", {}).get("image")
@@ -505,14 +595,40 @@ def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict
         return {"raw_response": raw, "parse_error": True}
 
 
+def _get_search_keys() -> tuple[list[str], list[str]]:
+    tavily = [
+        k.strip()
+        for k in (
+            os.getenv("TAVILY_API_KEY", ""),
+            os.getenv("TAVILY_API_KEY_1", ""),
+            os.getenv("TAVILY_API_KEY_2", ""),
+        )
+        if k.strip()
+    ]
+    serper = [
+        k.strip()
+        for k in (
+            os.getenv("SERPER_API_KEY", ""),
+            os.getenv("SERPER_API_KEY_1", ""),
+            os.getenv("SERPER_API_KEY_2", ""),
+        )
+        if k.strip()
+    ]
+    return list(dict.fromkeys(tavily)), list(dict.fromkeys(serper))
+
+
 def check_providers_health() -> dict[str, bool]:
+    tavily_k, serper_k = _get_search_keys()
     return {
         "gemini": bool(GEM_KEYS),
         "groq": bool(GROQ_KEYS),
+        "mistral": bool(MISTRAL_KEYS),
         "samba": bool(SAMBA_KEYS),
         "cohere": bool(COHERE_KEYS),
-        "openrouter": bool(OR_KEYS),
-        "cloudflare": bool(CF_ACCOUNT and CF_TOKEN),
+        "openrouter": bool(UPDATED_OR_KEYS),
+        "cloudflare": bool(CF_ACCOUNTS),
+        "tavily": bool(tavily_k),
+        "serper": bool(serper_k),
         "supabase": bool(SB_URL and SB_KEY),
         "green_api": bool(get_green_instances()),
     }
@@ -540,6 +656,10 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
             r = SESSION.get(_url("api.", "groq.com", "/openai/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
             return f"⚡ Groq #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"⚡ Groq #{idx} (`{masked}`): ❌ ({r.status_code})"
 
+        if provider == "mistral":
+            r = SESSION.get(_url("api.", "mistral.ai", "/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
+            return f"🌪️ Mistral #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"🌪️ Mistral #{idx} (`{masked}`): ❌ ({r.status_code})"
+
         if provider == "samba":
             r = SESSION.get(_url("api.", "sambanova.ai", "/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
             return f"🚀 SambaNova #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"🚀 SambaNova #{idx} (`{masked}`): ❌ ({r.status_code})"
@@ -547,6 +667,23 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
         if provider == "cohere":
             r = SESSION.get(_url("api.", "cohere.com", "/v1/models"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
             return f"🧠 Cohere #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"🧠 Cohere #{idx} (`{masked}`): ❌ ({r.status_code})"
+
+        if provider == "tavily":
+            r = SESSION.post(
+                _url("api.", "tavily.com", "/search"),
+                json={"api_key": k, "query": "test", "max_results": 1},
+                timeout=10,
+            )
+            return f"🔍 Tavily #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"🔍 Tavily #{idx} (`{masked}`): ❌ ({r.status_code})"
+
+        if provider == "serper":
+            r = SESSION.post(
+                _url("google.", "serper.dev", "/search"),
+                headers={"X-API-KEY": k, "Content-Type": "application/json"},
+                json={"q": "test", "num": 1},
+                timeout=10,
+            )
+            return f"🌍 Serper #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"🌍 Serper #{idx} (`{masked}`): ❌ ({r.status_code})"
     except Exception:
         return f"⚠️ {provider} #{idx} (`{masked}`): تعذر الاتصال"
     return ""
@@ -554,21 +691,41 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
 
 def inspect_api_keys_report() -> str:
     try:
-        tasks = [("openrouter", i, k) for i, k in enumerate(OR_KEYS, 1)]
+        tavily_k, serper_k = _get_search_keys()
+        tasks = [("openrouter", i, k) for i, k in enumerate(UPDATED_OR_KEYS, 1)]
         tasks += [("gemini", i, k) for i, k in enumerate(GEM_KEYS, 1)]
         tasks += [("groq", i, k) for i, k in enumerate(GROQ_KEYS, 1)]
+        tasks += [("mistral", i, k) for i, k in enumerate(MISTRAL_KEYS, 1)]
         tasks += [("samba", i, k) for i, k in enumerate(SAMBA_KEYS, 1)]
         tasks += [("cohere", i, k) for i, k in enumerate(COHERE_KEYS, 1)]
+        tasks += [("tavily", i, k) for i, k in enumerate(tavily_k, 1)]
+        tasks += [("serper", i, k) for i, k in enumerate(serper_k, 1)]
 
-        lines = [f"🔑 *تقرير فحص النظام ({len(tasks)} مفتاح AI + الخدمات):*\n"]
+        lines = [f"🔑 *تقرير فحص النظام ({len(tasks)} مفتاح + {len(CF_ACCOUNTS)} حساب Cloudflare):*\n"]
         if tasks:
-            with ThreadPoolExecutor(max_workers=8) as pool:
+            with ThreadPoolExecutor(max_workers=10) as pool:
                 lines.extend([r for r in pool.map(_ping_single_key, tasks) if r])
         else:
-            lines.append("⚪ لا توجد مفاتيح ذكاء اصطناعي مسجلة.")
+            lines.append("⚪ لا توجد مفاتيح مسجلة.")
 
         lines.append("\n🛠️ *الخدمات الأساسية:*")
-        cf_st = "✅ نشط" if (CF_ACCOUNT and CF_TOKEN) else "⚪ غير مفعّل"
+        if CF_ACCOUNTS:
+            cf_ok = 0
+            for idx, (acc_id, tok) in enumerate(CF_ACCOUNTS, 1):
+                try:
+                    cr = SESSION.get(
+                        f"https://cloudflare.com{acc_id}/ai/models/search",
+                        headers={"Authorization": f"Bearer {tok}"},
+                        timeout=8,
+                    )
+                    if cr.status_code == 200:
+                        cf_ok += 1
+                except Exception:
+                    pass
+            cf_st = f"✅ نشط ({cf_ok}/{len(CF_ACCOUNTS)} حسابات)" if cf_ok else "❌ خطأ في الاتصال"
+        else:
+            cf_st = "⚪ غير مفعّل"
+
         lines.append(f"  • *Cloudflare AI*: {cf_st}")
         lines.append(f"  • *Supabase DB*: {'✅ مفعّل' if (SB_URL and SB_KEY) else '❌ ناقص'}")
 
@@ -589,4 +746,3 @@ def inspect_api_keys_report() -> str:
         return "\n".join(lines)
     except Exception as exc:
         return f"⚠️ حدث خطأ أثناء الفحص: {exc}"
-

@@ -11,17 +11,25 @@ _AR_NORM = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": 
 _LAST_OUTPUTS: dict[str, dict[str, Any]] = {}
 _OUTPUT_LOCK = threading.Lock()
 
+# بناء الروابط برمجياً لتجنب اختصارها عند النسخ أو النقل
+_P = "".join(["ht", "tps", "://"])
+_RAW = "".join(["raw.", "github", "usercontent", ".com"])
+_GH = "".join(["git", "hub", ".com"])
+_LI = "".join(["link", "edin", ".com/in"])
+_USR = "albaraa-ismail"
+_REP = "Albaraa-AI-OS"
+
 # الأصول والشعارات الرسمية المحفوظة في مستودع GitHub
 SYSTEM_ASSETS: dict[str, dict[str, str]] = {
     "aol_logo": {
         "name": "شعار أكاديمية التعلم",
         "local_path": "assets/logos/IMG_0484.jpeg",
-        "github_url": "https://githubusercontent.com",
+        "github_url": f"{_P}{_RAW}/{_USR}/{_REP}/main/assets/logos/IMG_0484.jpeg",
     },
     "tvtc_logo": {
         "name": "شعار المؤسسة العامة للتدريب التقني والمهني",
         "local_path": "assets/logos/IMG_0486.jpeg",
-        "github_url": "https://githubusercontent.com",
+        "github_url": f"{_P}{_RAW}/{_USR}/{_REP}/main/assets/logos/IMG_0486.jpeg",
     },
 }
 
@@ -31,8 +39,8 @@ ALBARAA_CV: dict[str, Any] = {
     "location": "الرياض، المملكة العربية السعودية",
     "phone": "0574575336",
     "email": "albaraamayyan2@gmail.com",
-    "github": "https://github.com",
-    "linkedin": "https://linkedin.com",
+    "github": f"{_P}{_GH}/{_USR}",
+    "linkedin": f"{_P}{_LI}/{_USR}",
     "summary": (
         "متخصص في الذكاء الاصطناعي وتطوير الأنظمة متعددة الوكلاء (خريج دبلوم الذكاء الاصطناعي من أكاديمية التعلم). "
         "مهتم ببناء وتطوير المنظومات البرمجية الذكية وأتمتة العمليات المؤسسية باستخدام أحدث تقنيات الذكاء الاصطناعي التوليدي."

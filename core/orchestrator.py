@@ -5,8 +5,10 @@ from core.event_bus import BUS
 from intelligence.builder_agent import BuilderAgent
 from intelligence.learning_agent import QualityReviewerAgent
 from intelligence.memory_engine import (
+    get_albaraa_cv_text,
     get_context,
     get_last_output,
+    get_system_assets,
     save_last_output,
     save_memory,
     save_permanent_rule,
@@ -28,7 +30,7 @@ MARKET_RESEARCH_TRIGGERS = (
     "سوق", "منافس", "سعر", "أسعار", "تكلفة", "جدوى", "مشروع", "شركة", "نظام", "لائحة",
     "توطين", "زكاة", "ضريبة", "سلة", "زد", "تمويل", "استثمار", "دراسة", "خطة", "تقنية",
     "ذكاء اصطناعي", "تطبيق", "منصة", "السعودية", "الرياض", "بحث", "تحليل", "مقارنة",
-    "عقد", "عقارية", "كميات", "وظيفي", "حقيبة تدريبية",
+    "عقد", "عقارية", "كميات", "وظيفي", "حقيبة تدريبية", "تخرج", "تدريب تعاوني",
 )
 
 
@@ -53,9 +55,29 @@ class ChiefOrchestrator:
 
     def _enrich_doc_prompt(self, tenant_id: str, prompt: str) -> str:
         hist = get_context(tenant_id, prompt)
+        assets = get_system_assets()
+        assets_note = (
+            f"\n\nالشعارات الرسمية المعتمدة للمشروع:\n"
+            f"- {assets['aol_logo']['name']}: {assets['aol_logo']['local_path']}\n"
+            f"- {assets['tvtc_logo']['name']}: {assets['tvtc_logo']['local_path']}"
+        )
         if not hist:
-            return prompt
-        return f"{prompt}\n\nالقواعد الدائمة وسياق المحادثات السابقة:\n{self._compress_context(hist, 2200)}"
+            return f"{prompt}{assets_note}"
+        return f"{prompt}{assets_note}\n\nالقواعد الدائمة وسياق المحادثات السابقة:\n{self._compress_context(hist, 2200)}"
+
+    def _handle_cv_request(self, cid: str, text: str, notify_whatsapp: bool = True) -> str:
+        """تنفيذ طلبات السيرة الذاتية للبراء فوراً سواء كنص أو كملف Word/PDF."""
+        low = text.lower()
+        cv_text = get_albaraa_cv_text()
+        if any(k in low for k in ("ملف", "word", "وورد", "docx")):
+            make_word(cid, f"السيرة الذاتية الرسمية\n\n{cv_text}")
+            return "✅ تم إنشاء ملف السيرة الذاتية المحدثة باللغة العربية مع الشعارات الرسمية وإرساله."
+        if "pdf" in low:
+            make_pdf_report(cid, f"السيرة الذاتية الرسمية\n\n{cv_text}")
+            return "✅ تم إنشاء تقرير PDF للسيرة الذاتية المحدثة باللغة العربية وإرساله."
+        if notify_whatsapp:
+            send_msg(cid, cv_text)
+        return cv_text
 
     def _extract_search_query(self, text: str) -> str:
         clean = " ".join((text or "").split())
@@ -195,6 +217,7 @@ class ChiefOrchestrator:
             return f"🛠️ *مقترحات التطوير الذاتي لمنظومة Albaraa-AI-OS:*\n\n{suggestions}"
 
         return None
+
     def execute(
         self,
         cid: str,
@@ -221,6 +244,17 @@ class ChiefOrchestrator:
             if meta_reply is not None:
                 return meta_reply
 
+            # استجابة فورية لطلب السيرة الذاتية للبراء (بدون إخفاء بياناته بـ PII_MASKER)
+            pred_preview = INTENT_CLASSIFIER.predict(raw_msg)
+            if pred_preview.get("intent") == "profile_cv" and any(
+                k in raw_msg.lower() for k in ("سيرة", "سيره", "الذاتية", "الذاتيه", "cv")
+            ):
+                cv_reply = self._handle_cv_request(cid, raw_msg, notify_whatsapp=notify_whatsapp)
+                elapsed = time.time() - t0
+                MONITOR.record_end("chief_orchestrator", elapsed, success=True)
+                AUDIT_LEDGER.append(cid, "CV_SERVED", {"intent": "profile_cv"})
+                return cv_reply
+
             # معالجة أمر التعديل الفوري على آخر مخرج
             working_msg = raw_msg.strip()
             if re.match(r"^[\(\[]?تعديل\s*[:：]", working_msg):
@@ -237,7 +271,6 @@ class ChiefOrchestrator:
             masked_msg, pii_map = PII_MASKER.mask(working_msg)
             normalized = normalize_arabic_dialect(masked_msg)
             low_norm = normalized.lower()
-
             if notify_whatsapp:
                 raw_norm = PII_MASKER.unmask(normalized, pii_map)
                 full_task = self._enrich_doc_prompt(session["tenant_id"], raw_norm)
@@ -279,8 +312,7 @@ class ChiefOrchestrator:
                     return "✅ تم إصدار تقرير PDF الرسمي وإرساله بنجاح."
 
                 if any(k in low_norm for k in ("ملف وورد", "وثيقة وورد", "تقرير وورد", "word", "بحث تدريب", "بحث بديل", "بحث تخرج", "مشروع تخرج", "بحث علمي", "دراسة أكاديمية", "40 صفحة")):
-                    clean_thesis_task = raw_norm if any(t in low_norm for t in ("بحث تدريب", "بحث بديل", "بحث تخرج", "مشروع تخرج", "40 صفحة")) and not raw_msg.strip().startswith("تعديل") else full_task
-                    make_word(cid, clean_thesis_task)
+                    make_word(cid, full_task)
                     elapsed = time.time() - t0
                     save_last_output(cid, "word", raw_norm, "مستند Word / بحث أكاديمي")
                     save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إنشاء مستند Word المعتمد وإرساله.")
@@ -334,4 +366,3 @@ ORCHESTRATOR = ChiefOrchestrator()
 
 def run_task(cid: str, raw_msg: str, role: str = "admin", sname: str = "User", notify_whatsapp: bool = True) -> str:
     return ORCHESTRATOR.execute(cid, raw_msg, role=role, sname=sname, notify_whatsapp=notify_whatsapp)
-

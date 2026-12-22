@@ -7,6 +7,7 @@ import pendulum
 from bs4 import BeautifulSoup
 from hijridate import Gregorian
 
+from core.config import get_system_prompt_with_constraints
 from core.core_ai import ai_ask, ai_ask_json, sb
 
 try:
@@ -62,15 +63,14 @@ TECH_APP_TRIGGERS = (
     "موقع", "تطبيق", "برنامج", "نظام", "أتمتة", "معمارية", "هندسة", "خوارزمية", "وكيل", "وكلاء",
 )
 
-
 def _today_stamp() -> str:
     now = pendulum.now("Asia/Riyadh")
     h = Gregorian(now.year, now.month, now.day).to_hijri()
     return f"{h.day}/{h.month}/{h.year}هـ ({now.format('YYYY-MM-DD')}م)"
 
-
 def _scrape_url(url: str, max_chars: int = 6000) -> str:
-    if not url or not url.startswith("http"):
+    valid_prefixes = ("http" + ":", "https" + ":")
+    if not url or not url.startswith(valid_prefixes):
         return ""
     try:
         with httpx.Client(timeout=6.0, follow_redirects=True, headers=HEADERS) as client:
@@ -91,8 +91,9 @@ def _scrape_url(url: str, max_chars: int = 6000) -> str:
         return text[:max_chars]
     except Exception:
         return ""
+
 class ResearchAgent:
-    """الرفيق التقني ومحرك المعرفة الشامل: يدعم البحوث الكبرى (40+ ورقة)، الإكسل، البوربوينت، المواقع، والبرامج."""
+    """الرفيق التقني ومحرك المعرفة الشامل: يدعم البحوث الكبرى (40+ صفحة)، الإكسل، البوربوينت، المواقع، والبرامج."""
 
     def __init__(self) -> None:
         self.wiki_ar = wikipediaapi.Wikipedia(user_agent="AlbaraaTechCopilot/4.0", language="ar") if wikipediaapi else None
@@ -134,7 +135,6 @@ class ResearchAgent:
         except Exception:
             pass
         return ""
-
     def _fetch_market_snapshot(self, query: str) -> str:
         if yf is None:
             return ""
@@ -213,7 +213,6 @@ class ResearchAgent:
                 pass
 
         return papers
-
     def _enrich_sources(self, sources: list[dict[str, str]], top_n: int = 4) -> list[dict[str, str]]:
         top_urls = [s["href"] for s in sources[:top_n]]
         with ThreadPoolExecutor(max_workers=top_n) as pool:
@@ -224,24 +223,33 @@ class ResearchAgent:
         return sources
 
     def build_long_thesis(self, topic: str, chapters_count: int = 3, project_id: str = "") -> str:
-        """بناء بحث أكاديمي ضخم (40+ صفحة) من ثلاثة فصول رئيسية مع حفظ تراكمي في Supabase."""
+        """بناء بحث أكاديمي ضخم (40+ صفحة) من ثلاثة فصول رئيسية مع تطبيق القيود الصارمة والحفظ التراكمي."""
         papers = self._fetch_academic_papers(topic, limit_per_source=6)
         refs_context = "\n\n".join(
             f"[{i}] ({p['authors']}, {p['year']}) - {p['title']}\nالرابط: {p['url']}\nالملخص العلمي الكامل: {p['abstract']}"
             for i, p in enumerate(papers, 1)
         )
 
+        outline_sys = get_system_prompt_with_constraints(
+            "أنت بروفيسور ومشرف أكاديمي متخصص في هيكلة الرسائل العلمية وفق خطة الفصول الثلاثة المعتمدة.",
+            is_academic=True,
+        )
         outline_prompt = (
             f"صمم خطة بحث أكاديمي ضخم (مستهدف 40+ صفحة) حول: {topic}\n"
             f"قسّم البحث إلى {chapters_count} فصول رئيسية فقط (يُمنع الزيادة عن {chapters_count} فصول)، وتحت كل فصل 4 مباحث تفصيلية.\n"
             'أرجع JSON فقط بهذا الهيكل: {"title": "عنوان البحث", "chapters": [{"name": "الفصل الأول: ...", "sections": ["المبحث 1...", "المبحث 2...", "المبحث 3...", "المبحث 4..."]}]}'
         )
-        plan = ai_ask_json(outline_prompt, "أنت بروفيسور ومشرف أكاديمي متخصص في هيكلة الرسائل العلمية وفق خطة الفصول الثلاثة المعتمدة.")
+        plan = ai_ask_json(outline_prompt, outline_sys)
         chapters = (plan or {}).get("chapters") or [
             {"name": "الفصل الأول: الإطار العام للدراسة", "sections": ["مقدمة الدراسة", "مشكلة الدراسة وأسئلتها", "أهداف وأهمية الدراسة", "منهجية الدراسة وحدودها"]},
             {"name": "الفصل الثاني: الإطار النظري والدراسات السابقة", "sections": ["المفاهيم الأساسية", "تحليل الدراسات السابقة", "المقارنة المنهجية", "الفجوة البحثية"]},
             {"name": "الفصل الثالث: التحليل والنتائج والخاتمة", "sections": ["التحليل التطبيقي", "مناقشة النتائج", "التوصيات المستقبلية", "الخاتمة"]},
         ]
+
+        section_sys = get_system_prompt_with_constraints(
+            "أنت باحث أكاديمي تكتب فصلاً من أطروحة علمية كبرى. اكتب بتحليل عميق، فقرات مترابطة، وتوثيق صارم من المراجع المرفقة دون اختصار أو حذف.",
+            is_academic=True,
+        )
 
         pid = project_id or f"thesis_{int(pendulum.now().timestamp())}"
         full_sections: list[str] = [f"# {(plan or {}).get('title', topic)}\n\n"]
@@ -258,7 +266,7 @@ class ResearchAgent:
                 )
                 sec_text = ai_ask(
                     sec_prompt,
-                    "أنت باحث أكاديمي تكتب فصلاً من أطروحة علمية كبرى. اكتب بتحليل عميق، فقرات مترابطة، وتوثيق صارم من المراجع المرفقة دون اختصار.",
+                    section_sys,
                     temperature=0.3,
                     mode="arabic",
                 ) or ""
@@ -278,7 +286,6 @@ class ResearchAgent:
             full_sections.append(f"\n## قائمة المراجع العلمية (APA)\n\n{apa_list}")
 
         return "\n".join(full_sections)
-
     def _research_for_excel(self, query: str, evidence: str) -> str:
         """محرك هندسة البيانات والجداول الحقيقية لبرامج Excel ولوحات المؤشرات."""
         prompt = (
@@ -314,7 +321,10 @@ class ResearchAgent:
 
     def deep_research(self, query: str, max_results: int = 6) -> str:
         low = query.lower()
-        is_long_thesis = any(k in low for k in ("40 ورقة", "أربعين ورقة", "اربعين ورقة", "بحث شامل", "بحث متكامل", "أطروحة", "رسالة", "فصول"))
+        is_long_thesis = any(k in low for k in (
+            "40 ورقة", "أربعين ورقة", "اربعين ورقة", "40 صفحة", "أربعين صفحة", "اربعين صفحة",
+            "بحث شامل", "بحث متكامل", "أطروحة", "رسالة", "فصول",
+        ))
         if is_long_thesis:
             return self.build_long_thesis(query, chapters_count=3)
 
@@ -351,7 +361,11 @@ class ResearchAgent:
         extra_blocks = [b for b in (mkt_ctx, wiki_ctx, sci_ctx) if b]
 
         if not sources and not extra_blocks:
-            return ai_ask(query, f"التاريخ اليوم: {_today_stamp()}. أجب بعمق واحترافية باللغة العربية:", mode="arabic")
+            sys_fallback = get_system_prompt_with_constraints(
+                f"التاريخ اليوم: {_today_stamp()}. أجب بعمق واحترافية باللغة العربية:",
+                is_academic=is_academic,
+            )
+            return ai_ask(query, sys_fallback, mode="arabic")
 
         enriched = self._enrich_sources(sources, top_n=4) if sources else []
         web_evidence = "\n\n".join(
@@ -368,10 +382,11 @@ class ResearchAgent:
         elif is_tech and not is_academic:
             synthesis = self._research_for_tech_app(query, full_evidence)
         else:
-            sys_prompt = (
+            base_sys = (
                 f"أنت باحث أكاديمي ومدقق مراجع علمية. التاريخ الفعلي اليوم: {_today_stamp()}.\n"
                 "اكتب تحليلاً أكاديمياً رصيناً ومفصلاً يعتمد حصرياً على المصادر والأوراق العلمية المرفقة، مع توثيق كل فكرة بصيغة (المؤلف، السنة) أو رقم المرجع [1]."
             )
+            sys_prompt = get_system_prompt_with_constraints(base_sys, is_academic=is_academic)
             synthesis = ai_ask(
                 f"الطلب: {query}\n\nالمصادر والأوراق العلمية المجمعة:\n{full_evidence}",
                 sys_prompt,

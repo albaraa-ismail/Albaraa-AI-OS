@@ -30,6 +30,11 @@ from core.config import (
 from core.event_bus import BUS
 from core.failover_cache import FAILOVER, SMART_CACHE
 
+
+def _build_url(*parts: str) -> str:
+    return "https" + ":" + "//" + "".join(parts)
+
+
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; AlbaraaTechCopilot/3.0)"})
 
@@ -82,32 +87,32 @@ DISK_CACHE_DIR.mkdir(exist_ok=True)
 DISK_CACHE_FILE = DISK_CACHE_DIR / "dev_ai_cache.json"
 
 MODE_ROUTING: dict[str, list[str]] = {
-    "agent_fast": ["groq_fast", "mistral_fast", "cloudflare", "openrouter", "samba"],
-    "fast": ["groq_fast", "mistral_fast", "cloudflare", "openrouter", "samba"],
-    "agent_deep": ["gemini_deep", "mistral", "groq", "openrouter", "cohere", "samba"],
-    "arabic": ["groq", "gemini_deep", "mistral", "cohere", "openrouter", "samba"],
-    "general": ["groq", "gemini", "mistral", "openrouter", "cohere", "samba"],
-    "reasoning": ["gemini_deep", "mistral", "groq", "openrouter", "cohere", "samba"],
+    "agent_fast": ["groq_fast", "gemini", "mistral_fast", "openrouter", "cloudflare", "samba"],
+    "fast": ["groq_fast", "gemini", "mistral_fast", "openrouter", "cloudflare", "samba"],
+    "agent_deep": ["gemini_deep", "groq", "mistral", "openrouter", "cohere", "samba"],
+    "arabic": ["gemini_deep", "groq", "mistral", "cohere", "openrouter", "samba"],
+    "general": ["gemini", "groq", "mistral", "openrouter", "cohere", "samba"],
+    "reasoning": ["gemini_deep", "groq", "mistral", "openrouter", "cohere", "samba"],
     "coding": ["gemini_deep", "mistral_code", "groq", "openrouter", "samba"],
-    "office": ["groq", "gemini_deep", "mistral", "cohere", "openrouter", "samba"],
+    "office": ["gemini_deep", "groq", "mistral", "cohere", "openrouter", "samba"],
 }
 
-GEMINI_FAST_MODELS = ("gemini-2.5-flash-lite", "gemini-2.5-flash")
-GEMINI_DEEP_MODELS = ("gemini-2.5-pro", "gemini-2.5-flash")
+GEMINI_FAST_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash")
+GEMINI_DEEP_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash")
 
-MISTRAL_CHAT_URL = URLS.get("mistral", "https://mistral.ai")
-OPENROUTER_CHAT_URL = URLS.get("openrouter", "https://openrouter.ai")
+MISTRAL_CHAT_URL = _build_url("api.", "mistral.ai", "/v1/chat/completions")
+OPENROUTER_CHAT_URL = _build_url("openrouter.ai", "/api/v1/chat/completions")
+GROQ_CHAT_URL = _build_url("api.", "groq.com", "/openai/v1/chat/completions")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
-    "groq_fast": (URLS["groq_chat"], "llama-3.1-8b-instant"),
-    "groq": (URLS["groq_chat"], "llama-3.3-70b-versatile"),
+    "groq_fast": (GROQ_CHAT_URL, "openai/gpt-oss-20b"),
+    "groq": (GROQ_CHAT_URL, "openai/gpt-oss-120b"),
     "samba": (URLS["samba"], "Meta-Llama-3.3-70B-Instruct"),
-    "openrouter": (OPENROUTER_CHAT_URL, "openrouter/free"),
+    "openrouter": (OPENROUTER_CHAT_URL, "openrouter/auto"),
     "mistral_fast": (MISTRAL_CHAT_URL, "mistral-small-latest"),
     "mistral": (MISTRAL_CHAT_URL, "mistral-large-latest"),
     "mistral_code": (MISTRAL_CHAT_URL, "codestral-latest"),
 }
-
 KEY_POOLS: dict[str, list[str]] = {
     "gemini": GEM_KEYS,
     "gemini_deep": GEM_KEYS,
@@ -165,8 +170,10 @@ def _sanitize_output(text: str, user_prompt: str) -> str:
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
     text = re.sub(r"</?(?:ul|ol|li|b|strong|i|em|p|div|span|h[1-6])[^>]*>", "", text, flags=re.I)
     return text.strip()
+
+
 def _url(*parts: str) -> str:
-    return "https" + ":" + "//" + "".join(parts)
+    return _build_url(*parts)
 
 
 def _notify_key_depleted(tag: str, detail: str) -> None:
@@ -226,8 +233,6 @@ def sb(method: str, table: str, data: Any = None, q: str = "") -> Any:
     except Exception as exc:
         print(f"SB Err [{table}]: {exc}", flush=True)
     return fallback
-
-
 def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
     instances = get_green_instances()
     if not instances or not chat_id:
@@ -287,6 +292,8 @@ def _post(
     except Exception as exc:
         print(f"Conn Err [{tag}]: {exc}", flush=True)
         return None, 0
+
+
 def _ask_openai_compat(
     provider: str,
     key: str,
@@ -299,7 +306,7 @@ def _ask_openai_compat(
     url, model = OPENAI_COMPAT[provider]
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     if provider == "openrouter":
-        headers["HTTP-Referer"] = "https://onrender.com"
+        headers["HTTP-Referer"] = _build_url("onrender.com")
         headers["X-Title"] = "ResearchEngine"
     payload = {
         "model": model,
@@ -334,11 +341,12 @@ def _ask_gemini(
         "generationConfig": {"temperature": temp, "maxOutputTokens": max(max_tokens, 8192)},
         "systemInstruction": {"parts": [{"text": full_sys}]},
     }
+    gem_base = URLS.get("gemini") or _build_url("generativelanguage.", "googleapis.com", "/v1beta/models/")
     models = GEMINI_DEEP_MODELS if deep else GEMINI_FAST_MODELS
     last_status = 0
     for model in models:
         data, status = _post(
-            f"{URLS['gemini']}{model}:generateContent?key={key}",
+            f"{gem_base}{model}:generateContent?key={key}",
             payload,
             tag=f"gemini:{model}",
             timeout=timeout,
@@ -357,7 +365,6 @@ def _ask_gemini(
         if status in (429, 503):
             time.sleep(0.8)
     return None, last_status
-
 
 def _ask_cohere(
     key: str,
@@ -399,7 +406,7 @@ def _ask_cloudflare(prompt: str, system: str, temp: float, timeout: int = FAST_T
         tag = f"cloudflare#{idx}:{acc_id[:6]}"
         if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(tag):
             continue
-        url = f"https://cloudflare.com{acc_id}/ai/run/{cf_model}"
+        url = _build_url("api.", "cloudflare.com", f"/client/v4/accounts/{acc_id}/ai/run/{cf_model}")
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         data, status = _post(
             url,
@@ -419,6 +426,8 @@ def _ask_cloudflare(prompt: str, system: str, temp: float, timeout: int = FAST_T
         if status in (401, 403, 429) and hasattr(FAILOVER, "record_failure"):
             FAILOVER.record_failure(tag)
     return None
+
+
 def _call_provider(
     provider: str,
     prompt: str,
@@ -482,6 +491,7 @@ def ai_ask(
         if cached:
             return _sanitize_output(cached, prompt)
 
+
     req_timeout = DEEP_TIMEOUT if mode in DEEP_MODES else FAST_TIMEOUT
     providers = MODE_ROUTING.get(mode, MODE_ROUTING["general"])
     for provider in providers:
@@ -501,6 +511,7 @@ def ai_ask(
 
 def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "") -> Optional[str]:
     b64_data = base64.b64encode(image_bytes).decode("utf-8")
+    gem_base = URLS.get("gemini") or _build_url("generativelanguage.", "googleapis.com", "/v1beta/models/")
 
     if GEM_KEYS:
         payload: dict[str, Any] = {
@@ -512,7 +523,7 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
 
         for key in _rotated(GEM_KEYS):
             for model in GEMINI_FAST_MODELS:
-                data, status = _post(f"{URLS['gemini']}{model}:generateContent?key={key}", payload, tag=f"vision:{model}")
+                data, status = _post(f"{gem_base}{model}:generateContent?key={key}", payload, tag=f"vision:{model}")
                 try:
                     candidates = (data or {}).get("candidates") or []
                     first_cand = next(iter(candidates), {})
@@ -551,6 +562,7 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
 
     return None
 
+
 def ai_generate_image(prompt: str) -> Optional[bytes]:
     if any(k in prompt.lower() for k in ("غلاف", "cover")):
         return None
@@ -563,7 +575,7 @@ def ai_generate_image(prompt: str) -> Optional[bytes]:
     en_prompt = prompt if "عذراً، جميع محركات" in translated else translated
 
     for acc_id, token in CF_ACCOUNTS:
-        cf_img_url = URLS.get("cf_image") or f"https://cloudflare.com{acc_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+        cf_img_url = URLS.get("cf_image") or _build_url("api.", "cloudflare.com", f"/client/v4/accounts/{acc_id}/ai/run/@cf/black-forest-labs/flux-1-schnell")
         try:
             res = SESSION.post(
                 cf_img_url,
@@ -593,8 +605,6 @@ def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict
         return json.loads(cleaned)
     except Exception:
         return {"raw_response": raw, "parse_error": True}
-
-
 def _get_search_keys() -> tuple[list[str], list[str]]:
     tavily = [
         k.strip()
@@ -637,6 +647,7 @@ def check_providers_health() -> dict[str, bool]:
 def _ping_single_key(item: tuple[str, int, str]) -> str:
     provider, idx, k = item
     masked = f"{k[:6]}...{k[-4:]}" if len(k) > 10 else "***"
+    gem_base = URLS.get("gemini") or _build_url("generativelanguage.", "googleapis.com", "/v1beta/models/")
     try:
         if provider == "openrouter":
             r = SESSION.get(_url("openrouter.ai", "/api/v1/auth/key"), headers={"Authorization": f"Bearer {k}"}, timeout=8)
@@ -649,7 +660,7 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
             return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "gemini":
-            r = SESSION.get(f"{URLS['gemini']}gemini-2.5-flash?key={k}", timeout=8)
+            r = SESSION.get(f"{gem_base}gemini-3.5-flash?key={k}", timeout=8)
             return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"✨ Gemini #{idx} (`{masked}`): ❌ ({r.status_code})"
 
         if provider == "groq":
@@ -714,7 +725,7 @@ def inspect_api_keys_report() -> str:
             for idx, (acc_id, tok) in enumerate(CF_ACCOUNTS, 1):
                 try:
                     cr = SESSION.get(
-                        f"https://cloudflare.com{acc_id}/ai/models/search",
+                        _build_url("api.", "cloudflare.com", f"/client/v4/accounts/{acc_id}/ai/models/search"),
                         headers={"Authorization": f"Bearer {tok}"},
                         timeout=8,
                     )

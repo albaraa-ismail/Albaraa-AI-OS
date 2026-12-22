@@ -75,6 +75,7 @@ URLS: dict[str, str] = {
     "gemini": _build_url("generativelanguage.", "googleapis.com", "/v1beta/models/"),
     "groq_chat": _build_url("api.", "groq.com", "/openai/v1/chat/completions"),
     "groq_audio": _build_url("api.", "groq.com", "/openai/v1/audio/transcriptions"),
+    "mistral": _build_url("api.", "mistral.ai", "/v1/chat/completions"),
     "samba": _build_url("api.", "sambanova.ai", "/v1/chat/completions"),
     "cohere": _build_url("api.", "cohere.com", "/v2/chat"),
     "openrouter": _build_url("openrouter.ai", "/api/v1/chat/completions"),
@@ -116,7 +117,8 @@ RESEARCH_CONSTRAINTS: str = f"""
 5. المصطلحات التقنية والقانونية والهندسية:
    - يُستخدم مصطلح ({PROJECT_FACTS['key_policy']}) بدلاً من ROT-13 عند الحديث عن تدوير مفاتيح التشفير.
    - يُستخدم مصطلح ({PROJECT_FACTS['privacy_law']}) بدلاً من "نظام الحماية الوطنية للبيانات".
-   - عدد ملفات المنظومة هو ({PROJECT_FACTS['modules_count']}) موزعة على 6 طبقات معمارية، ويُمنع تأليف أي مقررات دراسية خارج المقررات الـ 16 الفعلية للدبلوم.
+   - عدد ملفات المنظومة هو ({PROJECT_FACTS['modules_count']}) موزعة على 6 طبقات معمارية، ويُمنع ذكر أي عدد آخر (مثل 26 وحدة) أو تأليف مقررات دراسية خارج المقررات الـ 16 الفعلية للدبلوم.
+   - عند سرد المقررات الدراسية أو الوحدات البرمجية في الجداول، يجب كتابة القائمة كاملة دون استخدام نقاط الاختصار (...) أو الحذف.
 6. منع تكرار الجداول وتنسيقها: تُحصر الجداول في الأقسام المعتمدة فقط (السيرة الذاتية، المبحث الثاني، المراجع، والملاحق)، ويُمنع استخدام وسوم HTML أو رموز Markdown خام داخل الجداول أو الفقرات.
 7. المراجع العلمية (APA 7th): يُمنع توليد أرقام DOI وهمية أو افتراضية (مثل 10.1234 أو 10.5678)، ويُمنع ترك أي مرجع مبتوراً أو مكرراً في نهاية القائمة.
 """
@@ -127,4 +129,3 @@ def get_system_prompt_with_constraints(base_prompt: str, is_academic: bool = Tru
     if not is_academic:
         return base_prompt.strip()
     return f"{base_prompt.strip()}\n\n{RESEARCH_CONSTRAINTS.strip()}"
-

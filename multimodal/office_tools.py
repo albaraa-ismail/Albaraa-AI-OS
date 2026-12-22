@@ -40,6 +40,7 @@ THESIS_TRIGGERS = (
 )
 
 SAVED_LOGOS_DIRS = ("assets/logos", "static/logos", "logos", "/tmp/saved_logos")
+_FILE_TYPO_FIXES = {}
 
 
 def _is_academic_thesis(msg: str) -> bool:

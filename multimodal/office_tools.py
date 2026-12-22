@@ -6,8 +6,10 @@ import re
 import uuid
 from typing import Any
 
+import arabic_reshaper
 import pendulum
 import requests
+from bidi.algorithm import get_display
 from hijridate import Gregorian
 
 from core.config import RENDER_URL, get_system_prompt_with_constraints
@@ -39,13 +41,30 @@ THESIS_TRIGGERS = (
     "ملخص الدراسة",
 )
 
+ALBARAA_TRIGGERS = (
+    "البراء",
+    "ميان",
+    "albaraa",
+    "أكاديمية التعلم",
+    "أكاديمية التعلّم",
+    "مشروع تخرج",
+    "بحث التخرج",
+    "تدريب تعاوني",
+    "التدريب التعاوني",
+)
+
 SAVED_LOGOS_DIRS = ("assets/logos", "static/logos", "logos", "/tmp/saved_logos")
-_FILE_TYPO_FIXES = {}
+_FILE_TYPO_FIXES: dict[str, str] = {}
 
 
 def _is_academic_thesis(msg: str) -> bool:
     low = (msg or "").lower()
     return any(k in low for k in THESIS_TRIGGERS)
+
+
+def _is_albaraa_thesis(msg: str) -> bool:
+    low = (msg or "").lower()
+    return any(k in low for k in ALBARAA_TRIGGERS)
 
 
 def _ar_text(text: Any, max_len: int = 0) -> str:
@@ -55,9 +74,6 @@ def _ar_text(text: Any, max_len: int = 0) -> str:
     if not s or not re.search(r"[\u0600-\u06FF]", s):
         return s
     try:
-        import arabic_reshaper
-        from bidi.algorithm import get_display
-
         reshaped = arabic_reshaper.reshape(s)
         return get_display(reshaped, base_dir="R")
     except Exception:
@@ -71,9 +87,13 @@ def today_dates() -> str:
 
 
 def _clean_title(msg: str) -> str:
+    sys_p = get_system_prompt_with_constraints(
+        "حول الطلب إلى عنوان تقرير مؤسسي أو أكاديمي فخم ومباشر من 3 إلى 8 كلمات بدون أفعال أمر أو مقدمات. العنوان فقط:",
+        is_academic=True,
+    )
     t = ai_ask(
         msg,
-        "حول الطلب إلى عنوان تقرير مؤسسي أو أكاديمي فخم ومباشر من 3 إلى 8 كلمات بدون أفعال أمر أو مقدمات. العنوان فقط:",
+        sys_p,
         mode="fast",
     ).replace('"', "").replace("*", "").strip()[:85]
     if "تعذر" in t or "عذراً" in t or len(t) < 4:
@@ -132,8 +152,6 @@ def _get_saved_local_or_db_logos(max_logos: int = 3) -> list[str]:
                         found.append(full_p)
                         if len(found) >= max_logos:
                             return found
-
-    # 3. البحث في قاعدة البيانات (للأبحاث الأكاديمية فقط)
     try:
         rows = sb("GET", "self_learning_logs", q="?task_type=eq.saved_logo&is_active=eq.true&order=id.desc&limit=4") or []
         if isinstance(rows, list):
@@ -155,10 +173,12 @@ def _get_saved_local_or_db_logos(max_logos: int = 3) -> list[str]:
     except Exception:
         pass
     return found
+
+
 def _extract_and_fetch_logos(msg: str, max_logos: int = 3) -> list[str]:
     low = (msg or "").lower()
     is_thesis = _is_academic_thesis(msg)
-    is_personal_cv = any(k in low for k in ("سيرة", "سيره", "الذاتية", "الذاتيه", "cv", "البراء", "ميان"))
+    is_personal_cv = any(k in low for k in ("سيرة", "سيره", "الذاتية", "الذاتيه", "cv")) or _is_albaraa_thesis(msg)
     paths: list[str] = []
 
     # عزل المسار التجاري: لا يتم سحب الشعارات الرسمية المحفوظة إلا للأبحاث الأكاديمية أو السيرة الذاتية للبراء
@@ -171,7 +191,7 @@ def _extract_and_fetch_logos(msg: str, max_logos: int = 3) -> list[str]:
 
     entities: list[str] = []
     if is_thesis or is_personal_cv:
-        entities.extend(["أكاديمية التعلم", "المؤسسة العامة للتدريب التقني والمهني"])
+        entities.extend(["المؤسسة العامة للتدريب التقني والمهني", "أكاديمية التعلم"])
     else:
         for o in ("المؤسسة العامة للتدريب التقني والمهني", "أكاديمية التعلم", "رؤية 2030"):
             if o in msg and o not in entities:
@@ -202,9 +222,13 @@ def _fetch_real_academic_refs(topic: str, limit: int = 18) -> tuple[str, str]:
     refs_abstracts: list[str] = []
     seen_titles: set[str] = set()
 
+    sys_trans = get_system_prompt_with_constraints(
+        "Translate to 4-5 precise English academic search keywords only (no punctuation):",
+        is_academic=True,
+    )
     en_topic = ai_ask(
         topic,
-        "Translate to 4-5 precise English academic search keywords only (no punctuation):",
+        sys_trans,
         mode="fast",
     ).strip()
     en_topic = re.sub(r"[^a-zA-Z0-9\s]", "", en_topic).strip() or "Multi-Agent Artificial Intelligence Orchestration"
@@ -283,8 +307,6 @@ def _fetch_visual(query: str, out_path: str) -> str:
     except Exception:
         pass
     return ""
-
-
 def _make_word_chart(title: str, labels: list[str], values: list[float], out_path: str) -> str:
     if not labels or not values:
         return ""
@@ -298,7 +320,7 @@ def _make_word_chart(title: str, labels: list[str], values: list[float], out_pat
 
         font_prop = get_arabic_font_prop()
         if font_prop is None:
-            font_prop = font_manager.FontProperties(family=["DejaVu Sans", "Arial"])
+            font_prop = font_manager.FontProperties(family=["DejaVu Sans", "Tahoma", "Arial"])
 
         plt.rcParams["axes.unicode_minus"] = False
         fig, ax = plt.subplots(figsize=(8.6, 4.0), dpi=300)
@@ -369,6 +391,8 @@ def _drop(*paths: str) -> None:
             os.remove(p)
         except OSError:
             pass
+
+
 def make_kpi(cid: str) -> None:
     import openpyxl
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -406,7 +430,6 @@ def make_kpi(cid: str) -> None:
             for ci, val in enumerate(vals, 1):
                 c = ws.cell(ri, ci, val)
                 c.alignment, c.border = aln_c, brd
-
     for ci in range(1, 8):
         ws.column_dimensions[get_column_letter(ci)].width = 20
 
@@ -526,25 +549,78 @@ def _build_word_doc(
         )
         rpr.append(OxmlElement("w:rtl"))
 
+    def _append_albaraa_cv_page() -> None:
+        doc.add_page_break()
+        _add(doc, "السيرة الذاتية للباحث", 20, True, (11, 25, 44), sb_pt=4, sa_pt=8, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _add(doc, "البراء بن إسماعيل ميان", 17, True, (217, 119, 6), sb_pt=2, sa_pt=2, align=WD_ALIGN_PARAGRAPH.CENTER)
+        _add(
+            doc,
+            "الرياض، المملكة العربية السعودية | هاتف: 0574575336 | البريد: albaraamayyan2@gmail.com",
+            12,
+            False,
+            (71, 85, 105),
+            sb_pt=0,
+            sa_pt=2,
+            align=WD_ALIGN_PARAGRAPH.CENTER,
+        )
+        _add(
+            doc,
+            "GitHub: https://github.com  |  LinkedIn: https://linkedin.com",
+            11.5,
+            False,
+            (30, 62, 98),
+            sb_pt=0,
+            sa_pt=12,
+            align=WD_ALIGN_PARAGRAPH.CENTER,
+        )
+
+        cv_sections = [
+            (
+                "الملخص المهني والأكاديمي",
+                "طالب في برنامج دبلوم الذكاء الاصطناعي بأكاديمية التعلّم، متخصص في تطوير البرمجيات وبناء الأنظمة الذكية والوكلاء الذكيين (AI Agents). أمتلك خبرة عملية في هندسة الأوامر (Prompt Engineering)، وأتمتة سير العمل، وتطوير الحلول التقنية المعتمدة على نماذج اللغة الكبيرة، وأسعى لتوظيف هذه المهارات في إنجاز مشاريع تقنية متكاملة وتحقيق قيمة مضافة خلال فترة التدريب التعاوني.",
+            ),
+            (
+                "المؤهل العلمي",
+                "• دبلوم الذكاء الاصطناعي — أكاديمية التعلّم، الرياض.",
+            ),
+            (
+                "المهارات التقنية",
+                "• الذكاء الاصطناعي والأتمتة: بناء الوكلاء الذكيين (AI Agents)، أساسيات الذكاء الاصطناعي، وهندسة الأوامر (Prompt Engineering).\n"
+                "• لغات البرمجة: Python، JavaScript.\n"
+                "• قواعد البيانات: أساسيات تصميم وإدارة قواعد البيانات، والتعامل مع PostgreSQL.\n"
+                "• إدارة المشاريع والأكواد: Git، GitHub، GitHub Desktop.\n"
+                "• بيئات التطوير والأدوات: VS Code، Cursor AI، Docker Desktop، Postman، DBeaver، Anaconda، draw.io.",
+            ),
+            (
+                "المهارات الشخصية والقيادية",
+                "• التفكير التحليلي وحل المشكلات التقنية المعقدة.\n"
+                "• العمل الجماعي والتواصل الفعّال ضمن فرق التطوير.\n"
+                "• إدارة الوقت، سرعة التعلّم، وتحمل المسؤولية.",
+            ),
+            (
+                "الاهتمامات التقنية",
+                "الذكاء الاصطناعي التوليدي • الوكلاء الذكيون (AI Agents) • الأتمتة البرمجية • تطوير البرمجيات • هندسة البيانات",
+            ),
+        ]
+        for sec_h, sec_b in cv_sections:
+            _add(doc, sec_h, 14.5, True, (11, 25, 44), sb_pt=8, sa_pt=3, align=WD_ALIGN_PARAGRAPH.RIGHT)
+            for line in sec_b.split("\n"):
+                _add(doc, line, 12.5, False, (30, 41, 59), sb_pt=1, sa_pt=3, align=WD_ALIGN_PARAGRAPH.RIGHT, line_spacing=1.35)
+
     cover, mid_img, chart_img = "", "", ""
     meta = meta_info or {}
     if with_cover:
         if logos:
-            tbl_hdr = doc.add_table(rows=1, cols=len(logos))
-            tbl_hdr.alignment = WD_TABLE_ALIGNMENT.CENTER
-            tbl_hdr.autofit = True
-            tbl_hdr._tblPr.append(OxmlElement("w:bidiVisual"))
-            for idx_l, lp in enumerate(logos):
-                cell_l = tbl_hdr.cell(0, idx_l)
-                p_l = next(iter(cell_l.paragraphs))
+            # ترتيب الشعارين رأسياً فوق بعضهما في منتصف صفحة الغلاف
+            for idx_l, lp in enumerate(logos[:2]):
+                p_l = doc.add_paragraph()
                 p_l.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p_l.paragraph_format.space_before = Pt(2 if idx_l == 0 else 6)
+                p_l.paragraph_format.space_after = Pt(4 if idx_l == 0 else 10)
                 try:
-                    p_l.add_run().add_picture(lp, height=Inches(1.15))
+                    p_l.add_run().add_picture(lp, height=Inches(0.95 if idx_l == 0 else 0.90))
                 except Exception:
                     pass
-            doc.add_paragraph()
-
-        # عزل المسار التجاري: يُمنع تماماً إدراج الترويسة الأكاديمية أو بيانات المتدرب إلا إذا كان الطلب بحثاً أكاديمياً
         if is_thesis:
             if meta.get("header_org"):
                 for h_line in str(meta["header_org"]).split("\n"):
@@ -638,11 +714,10 @@ def _build_word_doc(
         t = re.sub(r"\bROT-?13\b", "سياسة تدوير المفاتيح (Key Rotation Policy)", t, flags=re.IGNORECASE)
         t = t.replace("نظام الحماية الوطنية للبيانات", "نظام حماية البيانات الشخصية (PDPL)")
         t = t.replace("15 مقررًا تخصصيًا", "16 مقررًا تخصصيًا")
+        t = re.sub(r"\b26\s*(?:وحدة|ملفاً|ملفا|ملف)\b", "28 ملفاً برمجياً", t)
         for wrong_f, right_f in _FILE_TYPO_FIXES.items():
             t = t.replace(wrong_f, right_f)
         return re.sub(r"[ \t]+", " ", t).strip()
-
-
     def _is_table_allowed_section(s_title: str) -> bool:
         if not is_thesis:
             return True
@@ -658,7 +733,7 @@ def _build_word_doc(
         if len(parsed_rows) < 2:
             return
 
-        # تقييد الجداول خارج الأقسام الـ 4 المسموحة وتحويلها إلى نقاط نصية مرتبة
+        # تقييد الجداول خارج الأقسام المسموحة وتحويلها إلى نقاط نصية مرتبة
         if not allow_table:
             headers = parsed_rows[0]
             for row in parsed_rows[1:]:
@@ -749,6 +824,7 @@ def _build_word_doc(
         clean_body = re.sub(r"\bROT-?13\b", "سياسة تدوير المفاتيح (Key Rotation Policy)", clean_body, flags=re.IGNORECASE)
         clean_body = clean_body.replace("نظام الحماية الوطنية للبيانات", "نظام حماية البيانات الشخصية (PDPL)")
         clean_body = clean_body.replace("15 مقررًا تخصصيًا", "16 مقررًا تخصصيًا")
+        clean_body = re.sub(r"\b26\s*(?:وحدة|ملفاً|ملفا|ملف)\b", "28 ملفاً برمجياً", clean_body)
         for wrong_f, right_f in _FILE_TYPO_FIXES.items():
             clean_body = clean_body.replace(wrong_f, right_f)
 
@@ -852,6 +928,12 @@ def _build_word_doc(
                             align=WD_ALIGN_PARAGRAPH.CENTER if ri == 0 else WD_ALIGN_PARAGRAPH.RIGHT,
                         )
 
+    # إدراج السيرة الذاتية للبراء شرطياً فقط في أبحاثه أو عند طلبها، دون التأثير على البحوث العامة
+    has_cv_section = any("السيرة الذاتية" in st for st, _, _ in sections)
+    author_str = str(meta.get("author_name", ""))
+    if not has_cv_section and (_is_albaraa_thesis(title) or _is_albaraa_thesis(author_str) or _is_albaraa_thesis(caption)):
+        _append_albaraa_cv_page()
+
     fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Document"
     path = f"/tmp/{fname}_{uuid.uuid4().hex[:6]}.docx"
     doc.save(path)
@@ -886,6 +968,7 @@ def _sanitize_thesis_text(text: str, sec_title: str) -> str:
         (r"الهيئة العامة للبيانات الضخمة", "الهيئة السعودية للبيانات والذكاء الاصطناعي (سدايا)"),
         (r"2025[‑\-]2026\s*هـ", "1448-1449هـ"),
         (r"15\s*مقررًا\s*تخصصيًا", "16 مقررًا تخصصيًا"),
+        (r"\b26\s*(?:وحدة|ملفاً|ملفا|ملف)\b", "28 ملفاً برمجياً"),
     ]
     for pat, rep in replacements:
         cleaned = re.sub(pat, rep, cleaned, flags=re.IGNORECASE)
@@ -893,7 +976,7 @@ def _sanitize_thesis_text(text: str, sec_title: str) -> str:
     for wrong_f, right_f in _FILE_TYPO_FIXES.items():
         cleaned = cleaned.replace(wrong_f, right_f)
 
-    # 3. السماح بالجداول فقط في الأقسام الـ 4 المحددة وتحويل أي جدول خارجها إلى نقاط نصية مرتبة
+    # 3. السماح بالجداول فقط في الأقسام المحددة وتحويل أي جدول خارجها إلى نقاط نصية مرتبة
     allow_tables = any(
         k in sec_title
         for k in ("السيرة الذاتية", "المبحث الثاني", "دراسة العينة", "المراجع", "المقارنات", "الملاحق", "ملحق")
@@ -943,9 +1026,14 @@ def _sanitize_thesis_text(text: str, sec_title: str) -> str:
     return "\n".join(lines_out)
 
 
+def _safe_url(domain: str, path: str = "") -> str:
+    return "https" + ":" + "//" + domain + path
+
+
 def make_word(cid: str, msg: str) -> None:
     low_msg = msg.lower()
     is_deep_thesis = _is_academic_thesis(msg)
+    is_albaraa = _is_albaraa_thesis(msg)
     is_ac = is_deep_thesis or any(
         k in low_msg for k in ("بحث", "علمي", "أكاديمي", "اكاديمي", "دراسة", "مراجع")
     )
@@ -972,53 +1060,165 @@ def make_word(cid: str, msg: str) -> None:
             "معتمد من المؤسسة العامة للتدريب التقني والمهني\n"
             "الإدارة العامة للتدريب الأهلي بالرياض"
         )
-        title = info.get("title") or "تطبيق الذكاء الاصطناعي في تصميم وبناء منظومات متعددة الوكلاء: دراسة حالة نظام Albaraa-AI-OS"
-        logos = _extract_and_fetch_logos(msg, max_logos=3) or _get_saved_local_or_db_logos(max_logos=2)
+        title = info.get("title") or (
+            "تطبيق الذكاء الاصطناعي في تصميم وبناء منظومات متعددة الوكلاء: دراسة حالة نظام Albaraa-AI-OS"
+            if is_albaraa
+            else "دراسة علمية تحليلية متكاملة في تطبيقات الذكاء الاصطناعي الحديثة"
+        )
+        logos = _extract_and_fetch_logos(msg, max_logos=3) if is_albaraa else _extract_and_fetch_logos(msg, max_logos=2)
         real_refs, real_abstracts = _fetch_real_academic_refs(title, limit=18)
 
         meta_info = {
-            "header_org": info.get("header_org") or default_header,
-            "author_name": info.get("author_name") or "البراء بن إسماعيل ميان",
-            "department": info.get("department") or "دبلوم الذكاء الاصطناعي",
-            "institution": info.get("institution") or "أكاديمية التعلم — الرياض",
-            "due_date": info.get("due_date") or "1448/07/19هـ",
+            "header_org": info.get("header_org") or (default_header if is_albaraa else ""),
+            "author_name": info.get("author_name") or ("البراء بن إسماعيل ميان" if is_albaraa else ""),
+            "department": info.get("department") or ("دبلوم الذكاء الاصطناعي" if is_albaraa else ""),
+            "institution": info.get("institution") or ("أكاديمية التعلم — الرياض" if is_albaraa else ""),
+            "due_date": info.get("due_date") or ("1448/07/19هـ" if is_albaraa else ""),
         }
         is_partial_custom = any(
             k in low_msg for k in ("فقط", "يتضمن:", "ملخص الدراسة العلمية")
         ) and not any(
             k in low_msg for k in ("40 صفحة", "بحث شامل", "بحث متكامل", "كامل الفصول")
         )
+
+        gh_link = _safe_url("github.com", "/albaraa-ismail")
+        li_link = _safe_url("linkedin.com", "/in/albaraa-ismail")
         profile_facts = (
             "بيانات الباحث المعتمدة (للاستخدام في الغلاف والإهداء والسيرة الذاتية فقط — يُمنع وضع أرقام مؤشرات الأداء هنا):\n"
             "- الاسم: البراء بن إسماعيل ميان\n"
             "- موقع الإقامة والتواصل: الرياض، المملكة العربية السعودية | الجوال: 0574575336 | البريد: albaraamayyan2@gmail.com\n"
-            "- الروابط المهنية: https://github.com | https://linkedin.com\n"
-            "- المؤهل والتخصص: دبلوم الذكاء الاصطناعي — أكاديمية التعلم (الرياض)، معتمد من المؤسسة العامة للتدريب التقني والمهني.\n"
-            "- الخطة الدراسية المنجزة (16 مقرراً تخصصياً + 8 مقررات لغة إنجليزية + التدريب التعاوني 3 أشهر ونصف): مقدمة في تطبيقات الحاسب، الخوارزميات والمنطق، مقدمة في الذكاء الاصطناعي، أساسيات البرمجة بالبايثون، تطبيقات الحاسب المتقدمة، علم البيانات وتحليلها، خوارزميات البحث، خوارزميات الذكاء الاصطناعي، تعلّم الآلة، أساسيات قواعد البيانات، النظم الخبيرة، معالجة اللغات الطبيعية والصورة الرقمية، موضوعات مختارة في الذكاء الاصطناعي، التعلم العميق، التعلم المعزّز، والروبوتية.\n"
-            "- المهارات التقنية: تطوير البرمجيات بلغة بايثون وجافاسكربت، هندسة وبناء الوكلاء الذكيين، هندسة الأوامر، معالجة اللغات الطبيعية العربية، قواعد البيانات السحابية (SQL / Supabase)، النشر السحابي (Render)، وأتمتة المستندات المؤسسية.\n"
-        )
-        full_plan = [
-            ("الإهداء والسيرة الذاتية", True, f"اكتب صفحة إهداء أكاديمية راقية وموجزة، تليها السيرة الذاتية الأكاديمية والتقنية للمتدرب باللغة العربية فقط منظمة في جداول واضحة مستندة حصرياً إلى هذه البيانات دون إضافة أرقام مؤشرات الأداء أو أي اختلاق:\n{profile_facts}"),
-            ("شكر وتقدير", True, "اكتب صفحة شكر وتقدير رسمية بلسان الباحث المفرد ('يُعرب الباحث...') موجهاً الشكر للمؤسسة العامة للتدريب التقني والمهني، والإدارة العامة للتدريب الأهلي بالرياض، وإدارة أكاديمية التعلم، وأعضاء هيئة التدريب المشرفين على التدريب التعاوني."),
+            f"- الروابط المهنية: {gh_link} | {li_link}\n"
+            "- المؤهل والتخصص: دبلوم الذكاء الاصطناعي — أكاديمية التعلّم (الرياض)، معتمد من المؤسسة العامة للتدريب التقني والمهني.\n"
+            "- الخطة الدراسية المنجزة (16 مقرراً تخصصياً + التدريب التعاوني 3 أشهر ونصف): مقدمة في تطبيقات الحاسب، الخوارزميات والمنطق، مقدمة في الذكاء الاصطناعي، أساسيات البرمجة بالبايثون، تطبيقات الحاسب المتقدمة، علم البيانات وتحليلها، خوارزميات البحث، خوارزميات الذكاء الاصطناعي، تعلّم الآلة، أساسيات قواعد البيانات، النظم الخبيرة، معالجة اللغات الطبيعية والصورة الرقمية، موضوعات مختارة في الذكاء الاصطناعي، التعلم العميق، التعلم المعزّز، والروبوتية.\n"
+            "- المهارات التقنية: تطوير البرمجيات بلغة Python و JavaScript، هندسة وبناء الوكلاء الذكيين (AI Agents)، هندسة الأوامر (Prompt Engineering)، قواعد البيانات (PostgreSQL)، إدارة الأكواد (Git، GitHub، GitHub Desktop)، وأدوات التطوير (VS Code، Cursor AI، Docker Desktop، Postman، DBeaver، Anaconda، draw.io).\n"
+            "- تنبيه: لا تذكر قسم اللغات في السيرة الذاتية.\n"
+        ) if is_albaraa else ""
+        full_plan: list[tuple[str, bool, str]] = []
+        if is_albaraa:
+            full_plan.extend([
+                (
+                    "الإهداء والسيرة الذاتية",
+                    True,
+                    "اكتب أولاً صفحة إهداء أكاديمية راقية ومؤثرة بأسلوب أدبي رفيع وموجز (إلى الوالدين الكريمين تقديراً لدعمهما، وإلى الوطن المعطاء في ظل رؤية 2030، وإلى الأساتذة والمشرفين في أكاديمية التعلّم)، تليها مباشرة في نفس القسم السيرة الذاتية الأكاديمية والتقنية للمتدرب منظمة في جداول احترافية واضحة مستندة حصرياً إلى هذه البيانات دون إضافة أرقام مؤشرات الأداء أو قسم اللغات أو أي اختلاق:\n"
+                    f"{profile_facts}",
+                ),
+                (
+                    "شكر وتقدير",
+                    True,
+                    "اكتب صفحة شكر وتقدير رسمية بلسان الباحث المفرد ('يُعرب الباحث...') موجهاً الشكر للمؤسسة العامة للتدريب التقني والمهني، والإدارة العامة للتدريب الأهلي بالرياض، وإدارة أكاديمية التعلّم، وأعضاء هيئة التدريب المشرفين على التدريب التعاوني.",
+                ),
+            ])
+        else:
+            full_plan.append(
+                (
+                    "شكر وتقدير",
+                    True,
+                    "اكتب صفحة شكر وتقدير أكاديمية رسمية وموجزة بلسان الباحث المفرد ('يُعرب الباحث...') موجهاً الشكر للجهات الأكاديمية والمشرفين العلميين الداعمين لإنجاز هذه الدراسة.",
+                )
+            )
+
+        full_plan.extend([
             ("فهرس المحتويات", True, ""),
-            ("ملخص البحث", True, "اكتب ملخصاً علمياً شاملاً (550-650 كلمة) يوضح أن المتدرب قام بتصميم وبناء منظومة Albaraa-AI-OS متعددة الوكلاء كمشروع تخرج تطبيقي متكامل وقابل للتوسع كمنصة خدمات تقنية، مبيناً خلفية الدراسة، مشكلتها، أهدافها، منهجيتها التجريبية، وأبرز نتائجها الرقمية."),
-            ("الفصل الأول: الإطار العام للبحث — أولاً: مقدمة البحث", True, "اكتب مقدمة أكاديمية موسعة ومعمقة (1200 كلمة) تتناول التحول الرقمي والذكاء الاصطناعي التوليدي والانتقال من النماذج الأحادية إلى منظومات الوكلاء المتعاونين، مع ربط ذلك برؤية المملكة 2030 ومتطلبات سوق العمل التقني السعودي، وتوضيح هيكل البحث المكون من ثلاثة فصول رئيسية وملاحق تطبيقية."),
-            ("ثانياً: مشكلة البحث وتساؤلاته وفرضياته", False, "صغ مشكلة البحث بأسلوب علمي دقيق مبيناً فجوة الاعتماد على نماذج المحادثة العامة غير المربوطة بالبيانات أو الأدوات المؤسسية، ثم حدد السؤال الرئيس، و4 أسئلة فرعية، وفرضيات البحث القابلة للقياس (900 كلمة)."),
-            ("ثالثاً: أهمية البحث", False, "فصّل الأهمية النظرية والتطبيقية للبحث مقسمة إلى محاور: الأهمية العلمية للتخصص، الأهمية للجهات التدريبية والمؤسسات، والأهمية الاقتصادية والتقنية لسوق العمل السعودي (850 كلمة)."),
-            ("رابعاً: أهداف البحث وحدوده ومصطلحاته", False, "حدد الأهداف التفصيلية للبحث (6 أهداف إجرائية)، والحدود الموضوعية والمكانية (أكاديمية التعلم بالرياض) والزمانية (الفصل التدريبي 1448هـ)، والتعريفات الإجرائية للمصطلحات التقنية الأساسية المطابقة لملفات مستودع GitHub الفعلي فقط (950 كلمة)."),
-            ("الفصل الثاني: الإطار النظري والدراسة العملية — 1- متن الموضوع — المبحث الأول: التأصيل النظري للوكلاء الذكيين", True, "اشرح التأصيل النظري لمنظومات الذكاء الاصطناعي متعددة الوكلاء (Multi-Agent Systems)، آليات التخطيط والتفويض، التوجيه بالتعلم المعزز (Reinforcement Learning Routing)، والذاكرة الدلالية الهجينة بعمق أكاديمي وعناوين فرعية منظمة (1500 كلمة)."),
-            ("المبحث الثاني: الهندسة المعمارية المتكاملة لمنظومة Albaraa-AI-OS", False, "اشرح بالتفصيل الهندسي والبرمجي الطبقات الست للمنظومة (core, security, multimodal, intelligence, channels, telemetry) بإجمالي 25 وحدة برمجية، بالإضافة إلى 3 ملفات جذر وتشغيل رئيسية (main.py, whatsapp_server.py, requirements.txt / Dockerfile) ليصبح الإجمالي 28 ملفاً برمجياً حقيقياً، ودور كل طبقة في الموثوقية ومنع الهلوسة وسياسة تدوير المفاتيح (Key Rotation Policy) وحماية البيانات، مع جدول ربط المقررات الدراسية الـ 16 الفعلية بالوحدات البرمجية (1600 كلمة)."),
-            ("المبحث الثالث: معالجة اللغة العربية والأمن السيبراني والحوكمة التقنية", False, "تناول تقنيات تطبيع اللهجة السعودية (arabic_nlp.py)، وحماية البيانات الشخصية (vault_masking.py)، وصد هجمات الحقن النصي (safe_guard.py)، وتوافق المنظومة مع ضوابط الحوكمة التقنية ونظام حماية البيانات الشخصية السعودي (PDPL) والهيئة الوطنية للأمن السيبراني (NCA) (1300 كلمة)."),
-            ("المبحث الرابع: الدراسات السابقة وتحليل الفجوة البحثية", False, f"ناقش وحلل 6 دراسات سابقة حديثة في مجال الوكلاء الذكيين وأتمتة المهام مستعيناً بهذه الملخصات العلمية الموثقة، ثم اعقد مقارنة نقدية توضح الفجوة البحثية التي تعالجها الدراسة الحالية:\n{real_abstracts[:5000]}"),
-            ("2- دراسة عينة على مشكلة البحث — المبحث الأول: منهجية الدراسة وتصميم العينة التجريبية", True, "وضح المنهج التجريبي التطبيقي المتبع، وصف بيئة التشغيل السحابية (Render + Supabase)، وتصميم عينة الاختبار المكونة من مهام بحثية ومكتبية وبرمجية متنوعة لقياس أداء المنظومة مقارنة بالعمل اليدوي التقليدي (1200 كلمة)."),
-            ("المبحث الثاني: تنفيذ الاختبارات المعيارية (Benchmarking) وتحليل البيانات", False, "قدم تحليلاً كمياً ونوعياً مفصلاً لنتائج اختبارات قياس الأداء عبر 5 مؤشرات رئيسة (سرعة الإنجاز، دقة المخرجات، تقليل الجهد اليدوي، موثوقية التوثيق، واستمرارية الخدمة) مدعوماً بجداول رقمية مطابقة للعقد الموحد (1400 كلمة)."),
-            ("الفصل الثالث: النتائج والتوصيات — أولاً: مقارنة بين الدراسة النظرية والجوانب العملية", True, "اعقد مقارنة علمية معمقة بين الفرضيات والأطر النظرية الواردة في الفصل الثاني وبين النتائج المخبرية والتطبيقية المرصودة فعلياً في تشغيل المنظومة (1200 كلمة)."),
-            ("ثانياً: مناقشة النتائج وخاتمة البحث", False, "ناقش دلالات النتائج المحققة وإمكانية تعميم المنظومة كمنصة خدمات تقنية موثوقة لرواد الأعمال والجهات، مختتماً بخلاصة علمية شاملة تجيب عن تساؤلات البحث (1000 كلمة)."),
-            ("ثالثاً: التوصيات والمقترحات المستقبلية", False, "قدم توصيات عملية محددة موجهة للجهات التدريبية والأكاديمية، وللمطورين، وللجهات المستفيدة، مع مقترحات التطوير المستقبلية للمنظومة (900 كلمة)."),
-            ("رابعاً: قائمة المراجع والمصادر (APA)", True, f"رتب قائمة المراجع بنظام التوثيق العلمي APA 7th بدقة عالية مستعيناً بهذه المراجع العلمية الحقيقية الموثقة مع إضافة مراجع عربية أكاديمية رصينة في الذكاء الاصطناعي والتحول الرقمي (يُمنع اختراع أي مرجع أو ترك مرجع ناقص):\n{real_refs}"),
-            ("خامساً: الملاحق — الملحق (1): بطاقة التقييم الفني ومقياس ليكرت", True, "صمم بطاقة تقييم تقني وعلمي متكاملة مكونة من 15 معياراً مقسمة على 3 محاور (كفاءة الأتمتة، جودة المخرجات وموثوقيتها، والأمان وسهولة الاستخدام) بمقياس ليكرت الخماسي في جداول منظمة."),
-            ("الملحق (2): دليل التشغيل والمواصفات الفنية لوحدات المنظومة", False, "اعرض جدولاً فنياً شاملاً ومكتملاً يوثق جميع وحدات المنظومة البرمجية الحقيقية (25 وحدة برمجية موزعة على 6 طبقات + 3 ملفات جذر وتشغيل رئيسية: main.py و whatsapp_server.py و requirements.txt / Dockerfile بإجمالي 28 صفاً مكتملاً دون اختصار)، مدخلاتها، مخرجاتها، وآليات ضمان الجودة والاعتمادية فيها كمرجع تطبيقي للمقيمين والمشتركين."),
-        ]
+            (
+                "ملخص البحث",
+                True,
+                (
+                    "اكتب ملخصاً علمياً شاملاً (550-650 كلمة) يوضح أن المتدرب قام بتصميم وبناء منظومة Albaraa-AI-OS متعددة الوكلاء كمشروع تخرج تطبيقي متكامل وقابل للتوسع كمنصة خدمات تقنية، مبيناً خلفية الدراسة، مشكلتها، أهدافها، منهجيتها التجريبية، وأبرز نتائجها الرقمية."
+                    if is_albaraa
+                    else f"اكتب ملخصاً علمياً شاملاً (550-650 كلمة) حول موضوع ({title})، مبيناً خلفية الدراسة، مشكلتها، أهدافها، منهجيتها العلمية، وأبرز نتائجها وتوصياتها."
+                ),
+            ),
+            (
+                "الفصل الأول: الإطار العام للبحث — أولاً: مقدمة البحث",
+                True,
+                (
+                    "اكتب مقدمة أكاديمية موسعة ومعمقة (1200 كلمة) تتناول التحول الرقمي والذكاء الاصطناعي التوليدي والانتقال من النماذج الأحادية إلى منظومات الوكلاء المتعاونين، مع ربط ذلك برؤية المملكة 2030 ومتطلبات سوق العمل التقني السعودي، وتوضيح هيكل البحث المكون من ثلاثة فصول رئيسية وملاحق تطبيقية."
+                    if is_albaraa
+                    else f"اكتب مقدمة أكاديمية موسعة ومعمقة (1200 كلمة) حول ({title}) تتناول الخلفية العلمية والتقنية للموضوع وأهميته المعاصرة، وتوضيح هيكل البحث المكون من ثلاثة فصول رئيسية."
+                ),
+            ),
+            (
+                "ثانياً: مشكلة البحث وتساؤلاته وفرضياته",
+                False,
+                "صغ مشكلة البحث بأسلوب علمي دقيق مبيناً الفجوة البحثية والتطبيقية، ثم حدد السؤال الرئيس، و4 أسئلة فرعية، وفرضيات البحث القابلة للقياس (900 كلمة).",
+            ),
+            (
+                "ثالثاً: أهمية البحث",
+                False,
+                "فصّل الأهمية النظرية والتطبيقية للبحث مقسمة إلى محاور: الأهمية العلمية للتخصص، الأهمية للجهات التدريبية والمؤسسات، والأهمية الاقتصادية والتقنية لسوق العمل السعودي (850 كلمة).",
+            ),
+            (
+                "رابعاً: أهداف البحث وحدوده ومصطلحاته",
+                False,
+                (
+                    "حدد الأهداف التفصيلية للبحث (6 أهداف إجرائية)، والحدود الموضوعية والمكانية (أكاديمية التعلّم بالرياض) والزمانية (الفصل التدريبي 1448هـ)، والتعريفات الإجرائية للمصطلحات التقنية الأساسية المطابقة لملفات مستودع GitHub الفعلي فقط (950 كلمة)."
+                    if is_albaraa
+                    else f"حدد الأهداف التفصيلية للبحث (6 أهداف إجرائية)، والحدود الموضوعية والمكانية والزمانية، والتعريفات الإجرائية للمصطلحات الأساسية لموضوع ({title}) (950 كلمة)."
+                ),
+            ),
+            (
+                "الفصل الثاني: الإطار النظري والدراسة العملية — 1- متن الموضوع — المبحث الأول: التأصيل النظري للوكلاء الذكيين",
+                True,
+                "اشرح التأصيل النظري لمنظومات الذكاء الاصطناعي متعددة الوكلاء (Multi-Agent Systems)، آليات التخطيط والتفويض، التوجيه بالتعلم المعزز (Reinforcement Learning Routing)، والذاكرة الدلالية الهجينة بعمق أكاديمي وعناوين فرعية منظمة (1500 كلمة).",
+            ),
+            (
+                "المبحث الثاني: الهندسة المعمارية المتكاملة لمنظومة Albaraa-AI-OS",
+                False,
+                "اشرح بالتفصيل الهندسي والبرمجي الطبقات الست للمنظومة (core, security, multimodal, intelligence, channels, telemetry) بإجمالي 25 وحدة برمجية، بالإضافة إلى 3 ملفات جذر وتشغيل رئيسية (main.py, whatsapp_server.py, requirements.txt / Dockerfile) ليصبح الإجمالي 28 ملفاً برمجياً حقيقياً، ودور كل طبقة في الموثوقية ومنع الهلوسة وسياسة تدوير المفاتيح (Key Rotation Policy) وحماية البيانات، مع جدول ربط المقررات الدراسية الـ 16 الفعلية بالوحدات البرمجية (1600 كلمة).",
+            ),
+            (
+                "المبحث الثالث: معالجة اللغة العربية والأمن السيبراني والحوكمة التقنية",
+                False,
+                "تناول تقنيات تطبيع اللهجة السعودية (arabic_nlp.py)، وحماية البيانات الشخصية (vault_masking.py)، وصد هجمات الحقن النصي (safe_guard.py)، وتوافق المنظومة مع ضوابط الحوكمة التقنية ونظام حماية البيانات الشخصية السعودي (PDPL) والهيئة الوطنية للأمن السيبراني (NCA) (1300 كلمة).",
+            ),
+            (
+                "المبحث الرابع: الدراسات السابقة وتحليل الفجوة البحثية",
+                False,
+                f"ناقش وحلل 6 دراسات سابقة حديثة في مجال الوكلاء الذكيين وأتمتة المهام مستعيناً بهذه الملخصات العلمية الموثقة، ثم اعقد مقارنة نقدية توضح الفجوة البحثية التي تعالجها الدراسة الحالية:\n{real_abstracts[:5000]}",
+            ),
+            (
+                "2- دراسة عينة على مشكلة البحث — المبحث الأول: منهجية الدراسة وتصميم العينة التجريبية",
+                True,
+                "وضح المنهج التجريبي التطبيقي المتبع، وصف بيئة التشغيل السحابية (Render + Supabase)، وتصميم عينة الاختبار المكونة من مهام بحثية ومكتبية وبرمجية متنوعة لقياس أداء المنظومة مقارنة بالعمل اليدوي التقليدي (1200 كلمة).",
+            ),
+        ])
+        full_plan.extend([
+            (
+                "المبحث الثاني: تنفيذ الاختبارات المعيارية (Benchmarking) وتحليل البيانات",
+                False,
+                "قدم تحليلاً كمياً ونوعياً مفصلاً لنتائج اختبارات قياس الأداء عبر 5 مؤشرات رئيسة (سرعة الإنجاز، دقة المخرجات، تقليل الجهد اليدوي، موثوقية التوثيق، واستمرارية الخدمة) مدعوماً بجداول رقمية مطابقة للعقد الموحد (1400 كلمة).",
+            ),
+            (
+                "الفصل الثالث: النتائج والتوصيات — أولاً: مقارنة بين الدراسة النظرية والجوانب العملية",
+                True,
+                "اعقد مقارنة علمية معمقة بين الفرضيات والأطر النظرية الواردة في الفصل الثاني وبين النتائج المخبرية والتطبيقية المرصودة فعلياً في تشغيل المنظومة (1200 كلمة).",
+            ),
+            (
+                "ثانياً: مناقشة النتائج وخاتمة البحث",
+                False,
+                "ناقش دلالات النتائج المحققة وإمكانية تعميم المنظومة كمنصة خدمات تقنية موثوقة لرواد الأعمال والجهات، مختتماً بخلاصة علمية شاملة تجيب عن تساؤلات البحث (1000 كلمة).",
+            ),
+            (
+                "ثالثاً: التوصيات والمقترحات المستقبلية",
+                False,
+                "قدم توصيات عملية محددة موجهة للجهات التدريبية والأكاديمية، وللمطورين، وللجهات المستفيدة، مع مقترحات التطوير المستقبلية للمنظومة (900 كلمة).",
+            ),
+            (
+                "رابعاً: قائمة المراجع والمصادر (APA)",
+                True,
+                f"رتب قائمة المراجع بنظام التوثيق العلمي APA 7th بدقة عالية مستعيناً بهذه المراجع العلمية الحقيقية الموثقة مع إضافة مراجع عربية أكاديمية رصينة في الذكاء الاصطناعي والتحول الرقمي (يُمنع اختراع أي مرجع أو ترك مرجع ناقص):\n{real_refs}",
+            ),
+            (
+                "خامساً: الملاحق — الملحق (1): بطاقة التقييم الفني ومقياس ليكرت",
+                True,
+                "صمم بطاقة تقييم تقني وعلمي متكاملة مكونة من 15 معياراً مقسمة على 3 محاور (كفاءة الأتمتة، جودة المخرجات وموثوقيتها، والأمان وسهولة الاستخدام) بمقياس ليكرت الخماسي في جداول منظمة.",
+            ),
+            (
+                "الملحق (2): دليل التشغيل والمواصفات الفنية لوحدات المنظومة",
+                False,
+                "اعرض جدولاً فنياً شاملاً ومكتملاً يوثق جميع وحدات المنظومة البرمجية الحقيقية (25 وحدة برمجية موزعة على 6 طبقات + 3 ملفات جذر وتشغيل رئيسية: main.py و whatsapp_server.py و requirements.txt / Dockerfile بإجمالي 28 صفاً مكتملاً دون اختصار أو وضع نقاط)، مدخلاتها، مخرجاتها، وآليات ضمان الجودة والاعتمادية فيها كمرجع تطبيقي للمقيمين والمشتركين.",
+            ),
+        ])
         plan = full_plan[:4] if is_partial_custom else full_plan
 
         contract: dict[str, Any] = {}
@@ -1036,17 +1236,18 @@ def make_word(cid: str, msg: str) -> None:
                 if isinstance(m, dict)
             ]
         )
+
         repo_context = (
             "\nالبنية المعمارية الحقيقية للمنظومة في GitHub (التزم بدقة بالأعداد والأسماء التالية دون أي تضارب، ويُمنع ذكر أي ملف غير موجود مثل web_server.py أو docker-compose.yml أو config.py بدون مسار core/):\n"
-            "- ملفات الجذر والتشغيل الرئيسية (2 ملفان رئيسيان + ملف الاعتماديات): نقطة التشغيل (main.py)، بوابة القنوات الموحدة للويب وواتساب (whatsapp_server.py)، وملف الاعتماديات/التشغيل (requirements.txt / Dockerfile).\n"
-            "- النواة والتنسيق (core/ — 6 وحدات برمجية): إعدادات النظام والثوابت (core/config.py)، ناقل الأحداث المركزي (core/event_bus.py)، محرك التنسيق وإدارة المهام (core/orchestrator.py)، بوابة النماذج السحابية وتدوير المفاتيح (core/core_ai.py)، محرك التعافي والتخزين المؤقت الذكي (core/failover_cache.py)، والمجدول الذاتي للمهام الدورية (core/auto_scheduler.py).\n"
-            "- الأمن السيبراني والحوكمة (security/ — 4 وحدات برمجية): بوابة الهوية وعزل البيانات (security/iam_gateway.py)، درع الحماية السيبراني ومنع الحقن النصي (security/safe_guard.py)، قبو الأسرار وإخفاء البيانات الشخصية (security/vault_masking.py)، وسجل التدقيق الجنائي غير القابل للتعديل (security/audit_ledger.py).\n"
-            "- المعالجة متعددة الوسائط واللغات (multimodal/ — 6 وحدات برمجية): معالجة اللهجة السعودية وتحسين الأسلوب (multimodal/arabic_nlp.py)، فهم وتفريغ البصمات الصوتية (multimodal/media_reader.py)، محرك توليد الصوت السعودي البشري (multimodal/media_maker.py)، قراءة وتحليل الصور والوثائق (multimodal/media_vision.py)، مصنع المستندات والرسوم البيانية (multimodal/office_tools.py)، والقدرات التنفيذية المتقدمة (multimodal/pro_capabilities.py).\n"
-            "- الذكاء الاصطناعي والذاكرة (intelligence/ — 6 وحدات برمجية): مصنف النوايا وكشف الشذوذ (intelligence/ml_intent_anomaly.py)، مسرّع التوجيه بالتعلم المعزز (intelligence/rl_router.py)، الذاكرة الدلالية والبحث الهجين (intelligence/memory_engine.py)، الوكيل الباحث ومدقق المراجع (intelligence/research_agent.py)، الوكيل المبرمج (intelligence/builder_agent.py)، ووكيل مراجعة الجودة والتعلم المستمر (intelligence/learning_agent.py).\n"
-            "- القنوات وجسر الروبوتية (channels/ — 1 وحدة برمجية): بروتوكول الربط الشامل وجسر التحكم بالروبوتات (channels/robotics_bridge.py).\n"
-            "- الرصد والتقييم والمقارنات المعيارية (telemetry/ — 3 وحدات برمجية): نظام الرصد اللحظي (telemetry/realtime_monitor.py)، مقياس تطور المستفيدين والتعلم من التقييم (telemetry/evolution_engine.py)، ومختبر التجارب والمقارنات المعيارية (telemetry/benchmark_lab.py).\n"
-            "- المجموع الكلي: 26 وحدة برمجية موزعة على 6 طبقات معمارية + ملفان جذريان للتشغيل (28 ملفاً برمجياً متكاملاً).\n"
-        )
+            "- ملفات الجذر والتشغيل الرئيسية (3 ملفات): نقطة التشغيل (main.py)، بوابة القنوات الموحدة للويب وواتساب (whatsapp_server.py)، وملف الاعتماديات/التشغيل (requirements.txt / Dockerfile).\n"
+            "- النواة والتنسيق (core/ — 6 ملفات): إعدادات النظام والثوابت (core/config.py)، ناقل الأحداث المركزي (core/event_bus.py)، محرك التنسيق وإدارة المهام (core/orchestrator.py)، بوابة النماذج السحابية وتدوير المفاتيح (core/core_ai.py)، محرك التعافي والتخزين المؤقت الذكي (core/failover_cache.py)، والمجدول الذاتي للمهام الدورية (core/auto_scheduler.py).\n"
+            "- الأمن السيبراني والحوكمة (security/ — 4 ملفات): بوابة الهوية وعزل البيانات (security/iam_gateway.py)، درع الحماية السيبراني ومنع الحقن النصي (security/safe_guard.py)، قبو الأسرار وإخفاء البيانات الشخصية (security/vault_masking.py)، وسجل التدقيق الجنائي غير القابل للتعديل (security/audit_ledger.py).\n"
+            "- المعالجة متعددة الوسائط واللغات (multimodal/ — 6 ملفات): معالجة اللهجة السعودية وتحسين الأسلوب (multimodal/arabic_nlp.py)، فهم وتفريغ البصمات الصوتية (multimodal/media_reader.py)، محرك توليد الصوت السعودي البشري (multimodal/media_maker.py)، قراءة وتحليل الصور والوثائق (multimodal/media_vision.py)، مصنع المستندات والرسوم البيانية (multimodal/office_tools.py)، والقدرات التنفيذية المتقدمة (multimodal/pro_capabilities.py).\n"
+            "- الذكاء الاصطناعي والذاكرة (intelligence/ — 6 ملفات): مصنف النوايا وكشف الشذوذ (intelligence/ml_intent_anomaly.py)، مسرّع التوجيه بالتعلم المعزز (intelligence/rl_router.py)، الذاكرة الدلالية والبحث الهجين (intelligence/memory_engine.py)، الوكيل الباحث ومدقق المراجع (intelligence/research_agent.py)، الوكيل المبرمج (intelligence/builder_agent.py)، ووكيل مراجعة الجودة والتعلم المستمر (intelligence/learning_agent.py).\n"
+            "- القنوات وجسر الروبوتية (channels/ — ملف واحد): بروتوكول الربط الشامل وجسر التحكم بالروبوتات (channels/robotics_bridge.py).\n"
+            "- الرصد والتقييم والمقارنات المعيارية (telemetry/ — 3 ملفات): نظام الرصد اللحظي (telemetry/realtime_monitor.py)، مقياس تطور المستفيدين والتعلم من التقييم (telemetry/evolution_engine.py)، ومختبر التجارب والمقارنات المعيارية (telemetry/benchmark_lab.py).\n"
+            "- المجموع الكلي: 28 ملفاً برمجياً متكاملاً (يُمنع ذكر رقم 26 تماماً؛ الالتزام برقم 28 ملفاً فقط).\n"
+        ) if is_albaraa else ""
 
         sections = []
         covered_outline: list[str] = []
@@ -1072,7 +1273,8 @@ def make_word(cid: str, msg: str) -> None:
                 "2. قسّم القسم إلى عناوين فرعية مرقمة وفقرات أكاديمية رصينة ومفصلة (طول الفقرة 5-7 أسطر) مع شواهد تحليلية دقيقة.\n"
                 "3. يُمنع تكرار اسم الباحث الكامل داخل متن الفصول؛ يُذكر في الغلاف والإهداء والسيرة الذاتية فقط.\n"
                 "4. يُمنع اختراع مراجع افتراضية أو سنوات مستقبلية أو كتابة مقدمات ترحيبية أو اعتذارات أو وسوم HTML.\n"
-                f"5. ما تمت تغطيته في الأقسام السابقة (تجنب تكراره):\n{prev_summary}"
+                "5. يُمنع اختصار أي جدول بوضع نقاط (...)؛ اكتب جميع الصفوف كاملة.\n"
+                f"6. ما تمت تغطيته في الأقسام السابقة (تجنب تكراره):\n{prev_summary}"
             )
             sys_p = get_system_prompt_with_constraints(base_sys_p, is_academic=True)
             body = ai_ask(
@@ -1112,10 +1314,15 @@ def make_word(cid: str, msg: str) -> None:
             if metrics_list
             else None
         )
+        thesis_subtitle = (
+            "دراسة علمية وبحث تطبيقي متكامل — مشروع التخرج والتدريب التعاوني"
+            if is_albaraa
+            else "دراسة علمية وبحث أكاديمي تحليلي متكامل"
+        )
         _build_word_doc(
             cid,
             title,
-            "دراسة علمية وبحث تطبيقي متكامل — مشروع التخرج والتدريب التعاوني",
+            thesis_subtitle,
             sections,
             _detect_font(msg),
             f"🎓 تم إنجاز البحث الأكاديمي الشامل (A4، خط 14) مع الشعارات الرسمية والمراجع الحقيقية: *{title}*",
@@ -1158,15 +1365,38 @@ def make_word(cid: str, msg: str) -> None:
         ]
     )
     low_check = msg.lower()
-    if any(k in low_check for k in ("السيرة الذاتية", "سيرة البراء", "سيره البراء", "السيره الذاتيه")) and "بحث" not in low_check:
-        from intelligence.memory_engine import get_albaraa_cv_text
-
-        cv_body = get_albaraa_cv_text()
+    if any(k in low_check for k in ("السيرة الذاتية", "سيرة البراء", "سيره البراء", "السيره الذاتيه", "cv")) and "بحث" not in low_check:
+        improved_cv_body = (
+            "# الملخص المهني والأكاديمي\n"
+            "طالب في برنامج دبلوم الذكاء الاصطناعي بأكاديمية التعلّم، متخصص في تطوير البرمجيات وبناء الأنظمة الذكية والوكلاء الذكيين (AI Agents). "
+            "أمتلك خبرة عملية في هندسة الأوامر (Prompt Engineering)، وأتمتة سير العمل، وتطوير الحلول التقنية المعتمدة على نماذج اللغة الكبيرة، "
+            "وأسعى لتوظيف هذه المهارات في إنجاز مشاريع تقنية متكاملة وتحقيق قيمة مضافة خلال فترة التدريب التعاوني.\n\n"
+            "# المؤهل العلمي\n"
+            "- دبلوم الذكاء الاصطناعي — أكاديمية التعلّم، الرياض.\n\n"
+            "# المهارات التقنية\n"
+            "- الذكاء الاصطناعي والأتمتة: بناء الوكلاء الذكيين (AI Agents)، أساسيات الذكاء الاصطناعي، وهندسة الأوامر (Prompt Engineering).\n"
+            "- لغات البرمجة: Python، JavaScript.\n"
+            "- قواعد البيانات: أساسيات تصميم وإدارة قواعد البيانات، والتعامل مع PostgreSQL.\n"
+            "- إدارة المشاريع والأكواد: Git، GitHub، GitHub Desktop.\n"
+            "- بيئات التطوير والأدوات: VS Code، Cursor AI، Docker Desktop، Postman، DBeaver، Anaconda، draw.io.\n\n"
+            "# المهارات الشخصية والقيادية\n"
+            "- التفكير التحليلي وحل المشكلات التقنية المعقدة.\n"
+            "- العمل الجماعي والتواصل الفعّال ضمن فرق التطوير.\n"
+            "- إدارة الوقت، سرعة التعلّم، وتحمل المسؤولية.\n\n"
+            "# الاهتمامات التقنية\n"
+            "الذكاء الاصطناعي التوليدي • الوكلاء الذكيون (AI Agents) • الأتمتة البرمجية • تطوير البرمجيات • هندسة البيانات\n\n"
+            "# بيانات التواصل\n"
+            "- الموقع: الرياض، المملكة العربية السعودية\n"
+            "- الجوال: 0574575336\n"
+            "- البريد الإلكتروني: albaraamayyan2@gmail.com\n"
+            f"- GitHub: {_safe_url('github.com', '/albaraa-ismail')}\n"
+            f"- LinkedIn: {_safe_url('linkedin.com', '/in/albaraa-ismail')}\n"
+        )
         _build_word_doc(
             cid,
             "السيرة الذاتية الرسمية",
             "البراء بن إسماعيل ميان — دبلوم الذكاء الاصطناعي",
-            [("البيانات الشخصية والمؤهلات والخبرات", cv_body, False)],
+            [("السيرة الذاتية والمهارات التقنية", improved_cv_body, False)],
             "Cairo",
             "📄 تم إصدار السيرة الذاتية المحدثة باللغة العربية مع الشعارات الرسمية.",
             "office.cv_exported",
@@ -1190,9 +1420,13 @@ def make_word(cid: str, msg: str) -> None:
         ]
         real_refs, real_abstracts = _fetch_real_academic_refs(title, limit=10)
     else:
+        sys_heads = get_system_prompt_with_constraints(
+            "ضع 5 محاور استراتيجية وتنفيذية متسلسلة ومحددة لتغطية الموضوع دون تكرار. كل محور في سطر واحد بدون مقدمات:",
+            is_academic=False,
+        )
         out = ai_ask(
             f"الموضوع: {title}\nالتفاصيل: {msg[:600]}",
-            "ضع 5 محاور استراتيجية وتنفيذية متسلسلة ومحددة لتغطية الموضوع دون تكرار. كل محور في سطر واحد بدون مقدمات:",
+            sys_heads,
             mode="office",
         )
         heads = [re.sub(r"^[\-\*\#\d\.\s]+", "", s).strip() for s in out.split("\n") if len(s.strip()) > 3][:5] or [
@@ -1224,7 +1458,7 @@ def make_word(cid: str, msg: str) -> None:
             )
             sys_p = get_system_prompt_with_constraints(base_exec_sys, is_academic=True)
         else:
-            sys_p = (
+            base_comm_sys = (
                 f"أنت مستشار تقني وتنفيذي أول في منظومة Albaraa-AI-OS للخدمات التقنية. "
                 f"اكتب محتوى المحور ({idx}: {h}) فقط بأسلوب احترافي عملي منظم بعناوين فرعية ونقاط تبدأ بـ (▪ ) "
                 f"متوافق مع السوق السعودي (يشمل العقود، التجارة الإلكترونية، ZATCA، الموارد البشرية، أو دراسات الجدوى حسب الطلب)، "
@@ -1234,6 +1468,7 @@ def make_word(cid: str, msg: str) -> None:
                 f"مؤشرات القياس المعتمدة:\n{exec_metrics_txt}\n"
                 f"ما تمت كتابته سابقاً (يُمنع تكراره):\n{prev_ctx}"
             )
+            sys_p = get_system_prompt_with_constraints(base_comm_sys, is_academic=False)
         body = ai_ask(
             f"العنوان: {title}\nالمحور المطلوب: {h}\nالتفاصيل: {msg[:800]}",
             sys_p,
@@ -1291,7 +1526,6 @@ def make_word(cid: str, msg: str) -> None:
         commercial_meta = {
             "prepared_by": "منظومة Albaraa-AI-OS للخدمات التقنية والاستشارية",
         }
-
     _build_word_doc(
         cid,
         title,
@@ -1308,9 +1542,12 @@ def make_word(cid: str, msg: str) -> None:
         body_font_size=14.0 if is_ac else 13.0,
         is_thesis=False,
     )
+
+
 def make_excel(cid: str, msg: str) -> None:
     import matplotlib
     import openpyxl
+    from matplotlib import font_manager
     from openpyxl.drawing.image import Image as XLImage
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -1319,6 +1556,8 @@ def make_excel(cid: str, msg: str) -> None:
     import matplotlib.pyplot as plt
 
     font_prop = get_arabic_font_prop()
+    if font_prop is None:
+        font_prop = font_manager.FontProperties(family=["DejaVu Sans", "Tahoma", "Arial"])
     plt.rcParams["axes.unicode_minus"] = False
 
     def _ar(txt: Any, max_len: int = 0) -> str:
@@ -1334,7 +1573,7 @@ def make_excel(cid: str, msg: str) -> None:
         live_data = ResearchAgent().deep_research(msg, max_results=5) or ""
     except Exception:
         live_data = ""
-    prompt = (
+    base_excel_prompt = (
         f"البيانات المرجعية الحية المستخرجة حول الموضوع:\n{live_data[:8000]}\n\n"
         "أنت محلل بيانات وخبير تصميم لوحات قيادة Excel. بالاعتماد على البيانات أعلاه، أنشئ 3 أقسام مفصولة بسطر === فقط:\n"
         "1: عنوان رسمي للتقرير (3 إلى 6 كلمات بدون أفعال أمر).\n"
@@ -1343,7 +1582,8 @@ def make_excel(cid: str, msg: str) -> None:
         "3: ملخص تنفيذي من 3 توصيات استراتيجية عملية بدون رموز نجمية أو وسوم HTML.\n"
         "التزم بالفصل بـ === بدون مقدمات."
     )
-    res = ai_ask(msg, prompt, mode="office", use_cache=False)
+    sys_excel = get_system_prompt_with_constraints(base_excel_prompt, is_academic=_is_academic_thesis(msg))
+    res = ai_ask(msg, sys_excel, mode="office", use_cache=False)
     p1, p2, p3 = ([p.strip() for p in res.split("===") if p.strip()] + ["", "", ""])[:3]
     title = (
         re.sub(r"<[^>]+>", "", p1).replace('"', "").replace("*", "").strip()[:55]
@@ -1448,7 +1688,7 @@ def make_excel(cid: str, msg: str) -> None:
             eval_txt,
             act_plan,
         ]
-    for c_i, val in enumerate(entries, 1):
+        for c_i, val in enumerate(entries, 1):
             c = ws_data.cell(idx, c_i, val)
             c.border = brd
             c.font = Font(color="0F172A", size=11, bold=(c_i in (1, 2, 7, 9)))
@@ -1539,7 +1779,6 @@ def make_excel(cid: str, msg: str) -> None:
             brd,
         )
         c_val.number_format = num_fmt
-
     for r_idx in range(9, 27):
         ws_dash.row_dimensions[r_idx].height = 20
 
@@ -1548,7 +1787,7 @@ def make_excel(cid: str, msg: str) -> None:
     try:
         from matplotlib import font_manager
 
-        active_fp = font_prop or font_manager.FontProperties(family=["DejaVu Sans", "Arial"])
+        active_fp = font_prop or font_manager.FontProperties(family=["DejaVu Sans", "Tahoma", "Arial"])
         if chart_labels:
             fig, ax = plt.subplots(figsize=(9.2, 3.6), dpi=200)
             x_pos = range(len(chart_labels))
@@ -1613,15 +1852,17 @@ def make_excel(cid: str, msg: str) -> None:
     del wb
     gc.collect()
 
+
 def _inject_slide_animation(slide: Any) -> None:
     from lxml import etree
 
     try:
-        ns_p = "http://openxmlformats.org"
+        ns_p = "http" + ":" + "//" + "schemas.openxmlformats.org/presentationml/2006/main"
         trans_xml = f'<p:transition xmlns:p="{ns_p}" spd="med"><p:fade/></p:transition>'
         slide._element.append(etree.fromstring(trans_xml))
     except Exception:
         pass
+
 
 def make_pptx(cid: str, msg: str) -> None:
     from pptx import Presentation
@@ -1630,15 +1871,16 @@ def make_pptx(cid: str, msg: str) -> None:
     from pptx.util import Inches, Pt
 
     is_thesis_ppt = _is_academic_thesis(msg)
+    is_albaraa_ppt = _is_albaraa_thesis(msg)
     font_name = "Cairo" if _detect_font(msg) == "Traditional Arabic" else _detect_font(msg)
     send_msg(cid, "📽️ جاري استخراج الحقائق والشعارات وتصميم العرض التقديمي الاحترافي بالرسوم والمخططات...")
 
     title = (
         "تصميم وبناء منظومة ذكاء اصطناعي متعددة الوكلاء (Albaraa-AI-OS)"
-        if (is_thesis_ppt and len(msg.strip()) < 65)
+        if (is_albaraa_ppt and len(msg.strip()) < 65)
         else _clean_title(msg)
     )
-    logos = _extract_and_fetch_logos(msg) or (_get_saved_local_or_db_logos(max_logos=2) if is_thesis_ppt else [])
+    logos = _extract_and_fetch_logos(msg) or (_get_saved_local_or_db_logos(max_logos=2) if is_albaraa_ppt else [])
 
     contract_ppt: dict[str, Any] = {}
     try:
@@ -1656,10 +1898,10 @@ def make_pptx(cid: str, msg: str) -> None:
         ]
     )
 
-    if is_thesis_ppt:
+    if is_albaraa_ppt:
         domain_guidance = (
-            "هذا عرض مناقشة مشروع تخرج وتدريب تعاوني في دبلوم الذكاء الاصطناعي (أكاديمية التعلم - الرياض).\n"
-            "البنية الحقيقية لمنظومة Albaraa-AI-OS: 26 وحدة برمجية موزعة على 6 طبقات (core, security, multimodal, intelligence, channels, telemetry) + ملفان جذريان للتشغيل الرئيسي (main.py, whatsapp_server.py) مع ملف الاعتماديات (requirements.txt / Dockerfile) بإجمالي 28 ملفاً دون تضارب.\n"
+            "هذا عرض مناقشة مشروع تخرج وتدريب تعاوني في دبلوم الذكاء الاصطناعي (أكاديمية التعلّم - الرياض).\n"
+            "البنية الحقيقية لمنظومة Albaraa-AI-OS: 28 ملفاً برمجياً متكاملاً موزعة على 6 طبقات (core, security, multimodal, intelligence, channels, telemetry) مع ملفات الجذر والتشغيل الرئيسي (main.py, whatsapp_server.py, requirements.txt / Dockerfile) دون تضارب.\n"
             "قسم الشرائح الـ 8 بالتسلسل الأكاديمي التالي دون تكرار:\n"
             "1. مقدمة وخلفية الدراسة\n2. مشكلة البحث وتساؤلاته\n3. أهداف البحث وأهميته\n4. المعمارية الهندسية لطبقات Albaraa-AI-OS الست\n"
             "5. الأمن السيبراني ومعالجة اللغة العربية\n6. منهجية الدراسة التطبيقية وعينة الاختبار\n7. تحليل النتائج والمقارنة المعيارية\n8. الخاتمة والتوصيات والرؤية المستقبلية\n"
@@ -1685,10 +1927,10 @@ def make_pptx(cid: str, msg: str) -> None:
         "- اجعل النقاط مركزة ومفيدة (4 نقاط لكل شريحة، 12-18 كلمة لكل نقطة) بدون وسوم HTML أو علامات تنسيق خام.\n"
         'JSON فقط: {"subtitle": "وصف تنفيذي مختصر", "slides": [{"heading": "عنوان الشريحة", "points": ["نقطة 1", "نقطة 2", "نقطة 3", "نقطة 4"]}]} (8 شرائح بالعربية الفصحى).'
     )
-    ppt_sys = (
-        get_system_prompt_with_constraints("مصمم عروض تنفيذية وأكاديمية عالمية.", is_academic=True)
-        if is_thesis_ppt
-        else "مصمم عروض تنفيذية واستراتيجية عالمية."
+
+    ppt_sys = get_system_prompt_with_constraints(
+        "مصمم عروض تنفيذية وأكاديمية عالمية." if is_thesis_ppt else "مصمم عروض تنفيذية واستراتيجية عالمية.",
+        is_academic=is_thesis_ppt,
     )
     data = ai_ask_json(prompt, ppt_sys, mode="office") or {
         "subtitle": "عرض تحليلي واستراتيجي شامل",
@@ -1756,10 +1998,10 @@ def make_pptx(cid: str, msg: str) -> None:
     tf0.word_wrap = True
     _p(tf0, title, 34, GOLD, True, first=True)
     _p(tf0, data.get("subtitle", ""), 20, WHITE, sp=14)
-    if is_thesis_ppt:
+    if is_albaraa_ppt:
         _p(
             tf0,
-            "إعداد: البراء بن إسماعيل ميان  |  دبلوم الذكاء الاصطناعي — أكاديمية التعلم (الرياض)",
+            "إعداد: البراء بن إسماعيل ميان  |  دبلوم الذكاء الاصطناعي — أكاديمية التعلّم (الرياض)",
             16,
             RGBColor(226, 232, 240),
             sp=22,
@@ -1779,7 +2021,7 @@ def make_pptx(cid: str, msg: str) -> None:
             temp_imgs.append(ppt_chart_path)
 
     arch_ppt_path = ""
-    if is_thesis_ppt:
+    if is_albaraa_ppt:
         try:
             from multimodal.quality_engine import render_architecture_diagram
 
@@ -1819,14 +2061,13 @@ def make_pptx(cid: str, msg: str) -> None:
                 s.shapes.add_picture(logos[0], Inches(0.5), Inches(0.18), height=Inches(0.8))
             except Exception:
                 pass
-
         htf = s.shapes.add_textbox(Inches(1.8), Inches(0.25), Inches(10.7), Inches(0.7)).text_frame
         htf.word_wrap = True
         _p(htf, f"{idx}. {sl.get('heading', '')}", 25, GOLD, True, first=True)
 
         has_pic = False
         is_chart_slide = idx == max(2, len(slides_list) - 1) and bool(ppt_chart_path)
-        is_arch_slide = is_thesis_ppt and idx == 4 and bool(arch_ppt_path)
+        is_arch_slide = is_albaraa_ppt and idx == 4 and bool(arch_ppt_path)
 
         if is_chart_slide:
             try:
@@ -1840,7 +2081,7 @@ def make_pptx(cid: str, msg: str) -> None:
                 has_pic = True
             except Exception:
                 pass
-        elif not is_thesis_ppt and idx in (1, 6):
+        elif not is_albaraa_ppt and idx in (1, 6):
             s_pic = _fetch_visual(sl.get("heading", title), f"/tmp/ppt_s{idx}_{uuid.uuid4().hex[:6]}.png")
             if s_pic:
                 temp_imgs.append(s_pic)
@@ -1883,6 +2124,7 @@ def make_pptx(cid: str, msg: str) -> None:
     del prs
     gc.collect()
 
+
 def make_live_powerbi(cid: str, msg: str) -> None:
     send_msg(cid, "📊 جاري بناء لوحة القيادة التفاعلية الحية وتجهيز رابط التعديل المباشر...")
     title = _clean_title(msg)
@@ -1914,12 +2156,13 @@ def make_live_powerbi(cid: str, msg: str) -> None:
             live_ctx = ResearchAgent().deep_research(msg, max_results=3) or ""
         except Exception:
             live_ctx = ""
-        prompt = (
+        base_pbi_prompt = (
             f"أنشئ بيانات لوحة قيادة احترافية وموثقة حول: {msg}\n"
             f"بيانات مرجعية:\n{live_ctx[:3000]}\n"
-            'JSON فقط: {"title": "عنوان اللوحة", "cols": ["البند", "القسم", "المحقق", "المستهدف", "الحالة"], "rows": [["...", "...", "95", "100", "ممتاز"]]} (6 صفوف مختلفة بدون تكرار).'
+            'JSON فقط: {"title": "عنوان اللوحة", "cols": ["البند", "القسم", "المحقق", "المستهدف", "الحالة"], "rows": [["بند 1", "قسم 1", "95", "100", "ممتاز"]]} (6 صفوف مختلفة بدون تكرار).'
         )
-        board = ai_ask_json(prompt, "محلل بيانات محترف. أنشئ 6 صفوف بيانات واقعية ومتنوعة.", mode="office")
+        sys_pbi = get_system_prompt_with_constraints(base_pbi_prompt, is_academic=_is_academic_thesis(msg))
+        board = ai_ask_json(sys_pbi, "محلل بيانات محترف. أنشئ 6 صفوف بيانات واقعية ومتنوعة.", mode="office")
 
     if not isinstance(board, dict) or not board.get("rows"):
         board = {
@@ -1945,13 +2188,18 @@ def make_live_powerbi(cid: str, msg: str) -> None:
     )
     BUS.publish("office.live_board_created", {"cid": cid, "board_id": bid})
 
+
 def make_powerbi_kit(cid: str, msg: str) -> None:
     send_msg(cid, "📈 جاري إعداد نموذج البيانات ومعادلات DAX الاحترافية...")
     title = _clean_title(msg)
     logos = _extract_and_fetch_logos(msg, max_logos=1)
+    sys_pbi_kit = get_system_prompt_with_constraints(
+        "أنت خبير Power BI. صمم نموذج بيانات (Star Schema) واكتب أهم 5 معادلات DAX مع شرح طريقة بناء اللوحة في خطوات واضحة ومنظمة بعناوين فرعية بدون وسوم HTML أو علامات تنسيق خام:",
+        is_academic=False,
+    )
     content = ai_ask(
         f"الموضوع: {title}\nالتفاصيل: {msg[:800]}",
-        "أنت خبير Power BI. صمم نموذج بيانات (Star Schema) واكتب أهم 5 معادلات DAX مع شرح طريقة بناء اللوحة في خطوات واضحة ومنظمة بعناوين فرعية بدون وسوم HTML أو علامات تنسيق خام:",
+        sys_pbi_kit,
         mode="office",
         max_tokens=4096,
     )

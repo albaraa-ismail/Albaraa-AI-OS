@@ -400,7 +400,7 @@ def _make_word_chart(title: str, labels: list[str], values: list[float], out_pat
                 color="#0F172A",
             )
         plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight", facecolor="#FFFFFF")
+        plt.savefig(out_path, dpi=150, bbox_inches="tight", facecolor="#FFFFFF")
         return out_path if os.path.exists(out_path) else ""
     except Exception:
         return ""

@@ -114,6 +114,7 @@ def _extract_chart_metrics(rows: list[list[Any]]) -> tuple[list[str], list[float
     return labels, values, avg_val, max_val
 
 @app.route("/board/<int:bid>", methods=["GET", "POST"])
+
 def live_board(bid: int):
     record = _get_record(bid)
     if not record or not record.get("lesson_learned"):
@@ -324,7 +325,6 @@ def _is_ahmed(sender: str) -> bool:
 def _is_in_allowed_group(cid: str) -> bool:
     return bool(TARGET_GROUP and cid and cid.strip() == TARGET_GROUP.strip())
 
-
 def _is_authorized(cid: str, sender: str) -> bool:
     if not cid:
         return False
@@ -335,10 +335,10 @@ def _is_authorized(cid: str, sender: str) -> bool:
     if "@g.us" not in cid:
         return _is_owner(cid, sender)
     return False
+
 def _run_with_tip(fn, cid: str, task: str) -> None:
     fn(cid, task)
     send_msg(cid, "💡 *لتعديل هذا المخرج وإعادة إنتاجه فوراً وفق ملاحظتك، أرسل:*\n`تعديل: [اكتب التعديل المطلوب هنا]`")
-
 
 def _handle_admin_commands(cid: str, clean: str) -> bool:
     from core.auto_scheduler import approve_and_deploy_upgrade, get_proposal_code, propose_safe_upgrade, rollback_upgrade
@@ -368,7 +368,6 @@ def _handle_admin_commands(cid: str, clean: str) -> bool:
                 handler(int(pid_str))
             return True
     return False
-
 
 def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from_voice: bool = False) -> None:
     from multimodal.media_maker import make_voice_note
@@ -432,6 +431,7 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
         matched_handler(clean)
     else:
         safe_run(run_task, cid, clean, user_tag, sname)
+
 
 def _send_generated_image(cid: str, task: str) -> None:
     import requests
@@ -549,7 +549,6 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
                 pass
         send_msg(cid, f"✅ تم حفظ الشعار باسم: *{logo_name}* {gh_status}")
         return
-
     send_msg(cid, "👁 جاري قراءة وتحليل المرفق بدقة واستخراج كافة المتطلبات...")
     analysis = read_media_from_url(dl_url, mime, caption)
 
@@ -571,6 +570,7 @@ def _process_text_async(cid: str, txt: str, sname: str, is_admin: bool) -> None:
 
 
 @app.route("/", methods=["GET"])
+@app.route("/health", methods=["GET"])
 def health_check():
     _ensure_scheduler()
     return jsonify({"status": "running", "service": "WhatsApp AI Agent"}), 200

@@ -3,19 +3,19 @@ import re
 import urllib.request
 from typing import Any
 
-FONT_CACHE_PATH = "/tmp/Amiri-Bold.ttf"
+FONT_CACHE_PATH = "/tmp/NotoSansArabic-Bold.ttf"
 _P = "https" + ":" + "//"
 _H1 = ".".join(["raw", "githubusercontent", "com"])
 _H2 = ".".join(["github", "com"])
 FONT_URLS = (
+    _P + "/".join([_H1, "google", "fonts", "main", "ofl", "notosansarabic", "NotoSansArabic%5Bwdth%2Cwght%5D.ttf"]),
     _P + "/".join([_H1, "google", "fonts", "main", "ofl", "amiri", "Amiri-Bold.ttf"]),
     _P + "/".join([_H2, "google", "fonts", "raw", "main", "ofl", "amiri", "Amiri-Bold.ttf"]),
 )
 
 
-
 def get_arabic_font_prop() -> Any:
-    """يجلب ويُحمّل خط Amiri-Bold العربي لمنع ظهور المربعات في الرسوم البيانية على خادم Linux."""
+    """يجلب ويُحمّل خط عربي وإنجليزي واضح لمنع ظهور المربعات والرموز في الرسوم البيانية."""
     from matplotlib import font_manager
 
     if not os.path.exists(FONT_CACHE_PATH) or os.path.getsize(FONT_CACHE_PATH) < 50000:
@@ -24,14 +24,12 @@ def get_arabic_font_prop() -> Any:
                 req = urllib.request.Request(url, headers={"User-Agent": "AlbaraaOS/1.0"})
                 with urllib.request.urlopen(req, timeout=15) as resp:
                     data = resp.read()
-                # التحقق من أن الملف المحمل خط TrueType حقيقي (يبدأ بـ \x00\x01\x00\x00) وليس HTML
                 if data and len(data) > 50000 and not data.lstrip().startswith(b"<"):
                     with open(FONT_CACHE_PATH, "wb") as f:
                         f.write(data)
                     break
             except Exception:
                 continue
-
 
     if os.path.exists(FONT_CACHE_PATH) and os.path.getsize(FONT_CACHE_PATH) > 10000:
         try:
@@ -51,6 +49,8 @@ def get_arabic_font_prop() -> Any:
                 pass
 
     return font_manager.FontProperties()
+
+
 def build_unified_contract(title: str = "", msg: str = "") -> dict[str, Any]:
     """يبني عقد الأرقام والمؤشرات الموحد لمنع أي تضارب بين الفصول والجداول والرسوم البيانية."""
     metrics = [
@@ -99,6 +99,8 @@ def build_unified_contract(title: str = "", msg: str = "") -> dict[str, Any]:
         "metrics": metrics,
         "prompt_block": "\n".join(lines),
     }
+
+
 def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
     """يرسم مخطط البنية المعمارية للطبقات الست لمنظومة Albaraa-AI-OS بخطوط عربية واضحة."""
     import matplotlib
@@ -115,7 +117,7 @@ def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
             import arabic_reshaper
             from bidi.algorithm import get_display
 
-            return get_display(arabic_reshaper.reshape(t))
+            return get_display(arabic_reshaper.reshape(t), base_dir="R")
         except Exception:
             return t
 

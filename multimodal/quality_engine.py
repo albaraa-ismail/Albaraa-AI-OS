@@ -3,19 +3,19 @@ import re
 import urllib.request
 from typing import Any
 
-FONT_CACHE_PATH = "/tmp/NotoSansArabic-Bold.ttf"
+FONT_CACHE_PATH = "/tmp/Amiri-Bold.ttf"
 _P = "https" + ":" + "//"
 _H1 = ".".join(["raw", "githubusercontent", "com"])
 _H2 = ".".join(["github", "com"])
 FONT_URLS = (
-    _P + "/".join([_H1, "google", "fonts", "main", "ofl", "notosansarabic", "NotoSansArabic%5Bwdth%2Cwght%5D.ttf"]),
     _P + "/".join([_H1, "google", "fonts", "main", "ofl", "amiri", "Amiri-Bold.ttf"]),
     _P + "/".join([_H2, "google", "fonts", "raw", "main", "ofl", "amiri", "Amiri-Bold.ttf"]),
+    _P + "/".join([_H1, "google", "fonts", "main", "ofl", "notosansarabic", "NotoSansArabic%5Bwdth%2Cwght%5D.ttf"]),
 )
 
 
 def get_arabic_font_prop() -> Any:
-    """يجلب ويُحمّل خط عربي وإنجليزي واضح لمنع ظهور المربعات والرموز في الرسوم البيانية."""
+    """يجلب ويُحمّل خط عربي وإنجليزي ثابت وواضح لمنع ظهور المربعات والرموز في الرسوم البيانية."""
     from matplotlib import font_manager
 
     if not os.path.exists(FONT_CACHE_PATH) or os.path.getsize(FONT_CACHE_PATH) < 50000:
@@ -113,13 +113,20 @@ def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
     font_prop = get_arabic_font_prop()
 
     def _ar(t: str) -> str:
+        s = str(t or "").strip()
+        if not s or not re.search(r"[\u0600-\u06FF]", s):
+            return s
         try:
             import arabic_reshaper
             from bidi.algorithm import get_display
 
-            return get_display(arabic_reshaper.reshape(t), base_dir="R")
+            reshaped = arabic_reshaper.reshape(s)
+            try:
+                return get_display(reshaped, base_dir="R")
+            except TypeError:
+                return get_display(reshaped)
         except Exception:
-            return t
+            return s
 
     fig = None
     try:

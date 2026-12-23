@@ -344,76 +344,59 @@ def _fetch_visual(query: str, out_path: str) -> str:
 
 
 def _make_word_chart(title: str, labels: list[str], values: list[float], out_path: str) -> str:
-    """يرسم مخطط أعمدة احترافي عالي الدقة مع ضمان سلامة تشكيل واتجاه الحروف العربية."""
     if not labels or not values:
         return ""
     fig = None
     try:
         import matplotlib
-
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         from matplotlib import font_manager
+        from multimodal.quality_engine import format_arabic_plot_text, get_arabic_font_prop
 
-        font_prop = get_arabic_font_prop()
-        if font_prop is None:
-            font_prop = font_manager.FontProperties(family=["DejaVu Sans", "Tahoma", "Arial"])
-
+        fp = get_arabic_font_prop() or font_manager.FontProperties()
         plt.rcParams["axes.unicode_minus"] = False
-        fig, ax = plt.subplots(figsize=(8.8, 4.3), dpi=300)
-        colors = ["#0B192C", "#1E3E62", "#D97706", "#059669", "#2563EB", "#7C3AED"]
+        fig, ax = plt.subplots(figsize=(9.2, 4.6), dpi=160)
+        fig.patch.set_facecolor("#F8FAFC")
+        ax.set_facecolor("#F8FAFC")
+        palette = ["#0F172A", "#1E3A8A", "#D97706", "#0F766E", "#4F46E5", "#B45309"]
 
-        clean_labels: list[str] = []
-        clean_vals: list[float] = []
-        for lbl, val in zip(labels[:6], values[:6]):
+        xs, ys = [], []
+        for l, v in zip(labels[:6], values[:6]):
             try:
-                clean_vals.append(float(val))
-                clean_labels.append(_ar_text(lbl, 26))
-            except (ValueError, TypeError):
+                ys.append(float(v))
+                xs.append(format_arabic_plot_text(str(l)))
+            except Exception:
                 continue
-
-        if not clean_vals:
+        if not ys:
             return ""
 
-        bars = ax.bar(clean_labels, clean_vals, color=colors[: len(clean_vals)], width=0.44, zorder=3)
-        ax.set_title(_ar_text(title), fontproperties=font_prop, fontsize=13, fontweight="bold", color="#0B192C", pad=16)
-        ax.set_ylabel(_ar_text("القيمة / النسبة (%)"), fontproperties=font_prop, fontsize=11, color="#334155")
-        ax.grid(axis="y", linestyle="--", alpha=0.35, zorder=0)
+        pos = list(range(len(ys)))
+        ax.bar([i + 0.06 for i in pos], ys, width=0.52, color="#94A3B8", alpha=0.35, zorder=2)
+        bars = ax.bar(pos, ys, width=0.52, color=palette[:len(ys)], edgecolor="#FFFFFF", linewidth=1.2, zorder=3)
+        ax.set_xticks(pos)
+        ax.set_xticklabels(xs, fontproperties=fp, fontsize=9.5)
+        ax.set_title(format_arabic_plot_text(title), fontproperties=fp, fontsize=13, color="#0F172A", pad=14)
+        ax.set_ylabel(format_arabic_plot_text("نسبة التحسن (%)"), fontproperties=fp, fontsize=10, color="#334155")
+        ax.grid(axis="y", linestyle="--", alpha=0.45, color="#CBD5E1", zorder=1)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
-        max_v = max(clean_vals) if clean_vals else 100
-        ax.set_ylim(0, (max_v * 1.24) if max_v > 0 else 10)
-        plt.xticks(fontproperties=font_prop, fontsize=9.5)
-        plt.yticks(fontproperties=font_prop, fontsize=10)
-
+        top = max(ys)
+        ax.set_ylim(0, top * 1.25)
         for b in bars:
             h = b.get_height()
-            ax.text(
-                b.get_x() + b.get_width() / 2,
-                h + (max_v * 0.03),
-                f"{h:g}%",
-                fontproperties=font_prop,
-                ha="center",
-                va="bottom",
-                fontsize=10,
-                fontweight="bold",
-                color="#0F172A",
-            )
+            ax.text(b.get_x() + b.get_width() / 2, h + top * 0.03, f"{h:g}%", fontproperties=fp, ha="center", va="bottom", fontsize=10, color="#0F172A")
         plt.tight_layout()
-        plt.savefig(out_path, dpi=150, bbox_inches="tight", facecolor="#FFFFFF")
+        plt.savefig(out_path, dpi=160, bbox_inches="tight", facecolor="#F8FAFC")
         return out_path if os.path.exists(out_path) else ""
     except Exception:
         return ""
     finally:
-        try:
-            import matplotlib.pyplot as plt
-
-            if fig is not None:
-                plt.close(fig)
+        if fig is not None:
+            plt.close(fig)
             plt.close("all")
-        except Exception:
-            pass
         gc.collect()
+
 
 
 def _drop(*paths: str) -> None:

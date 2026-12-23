@@ -7,6 +7,7 @@ groq
 supabase
 cachetools
 geopy
+numpy
 python-docx
 openpyxl
 python-pptx
@@ -17,6 +18,8 @@ python-bidi
 pillow
 edge-tts
 ddgs
+arxiv
+semanticscholar
 pendulum
 hijridate
 beautifulsoup4

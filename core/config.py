@@ -3,6 +3,8 @@ import random
 from datetime import timedelta, timezone
 
 RIYADH_TZ = timezone(timedelta(hours=3))
+FAST_TIMEOUT = 35
+DEEP_TIMEOUT = 180
 
 
 def _env(key: str, default: str = "") -> str:

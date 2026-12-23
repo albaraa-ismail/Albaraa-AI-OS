@@ -1,40 +1,18 @@
 import os
 import re
-import urllib.request
 from typing import Any
-
-FONT_CACHE_PATH = "/tmp/Tajawal-Bold.ttf"
-_P = "https" + ":" + "//"
-_H1 = ".".join(["raw", "githubusercontent", "com"])
-_H2 = ".".join(["github", "com"])
-FONT_URLS = (
-    _P + "/".join([_H1, "google", "fonts", "main", "ofl", "tajawal", "Tajawal-Bold.ttf"]),
-    _P + "/".join([_H2, "google", "fonts", "raw", "main", "ofl", "tajawal", "Tajawal-Bold.ttf"]),
-    _P + "/".join([_H1, "google", "fonts", "main", "ofl", "cairo", "Cairo%5Bslnt%2Cwght%5D.ttf"]),
-)
 
 
 def get_arabic_font_prop() -> Any:
-    """يجلب ويُحمّل خط عربي وإنجليزي متوافق مع محرك Matplotlib لمنع تداخل الحروف أو انعكاسها."""
+    """يحمل الخط العربي المحلي من مجلد assets لمنع تقطع الحروف أو ظهور مربعات."""
     from matplotlib import font_manager
 
-    if not os.path.exists(FONT_CACHE_PATH) or os.path.getsize(FONT_CACHE_PATH) < 40000:
-        for url in FONT_URLS:
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "AlbaraaOS/1.0"})
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    data = resp.read()
-                if data and len(data) > 40000 and not data.lstrip().startswith(b"<"):
-                    with open(FONT_CACHE_PATH, "wb") as f:
-                        f.write(data)
-                    break
-            except Exception:
-                continue
-
-    if os.path.exists(FONT_CACHE_PATH) and os.path.getsize(FONT_CACHE_PATH) > 10000:
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    local_font = os.path.join(base_dir, "assets", "Tajawal-Bold.ttf")
+    if os.path.exists(local_font) and os.path.getsize(local_font) > 10000:
         try:
-            font_manager.fontManager.addfont(FONT_CACHE_PATH)
-            return font_manager.FontProperties(fname=FONT_CACHE_PATH)
+            font_manager.fontManager.addfont(local_font)
+            return font_manager.FontProperties(fname=local_font)
         except Exception:
             pass
 
@@ -65,7 +43,7 @@ def format_arabic_plot_text(text: str) -> str:
         reshaper = arabic_reshaper.ArabicReshaper(
             configuration={
                 "delete_harakat": True,
-                "support_ligatures": True,
+                "support_ligatures": False,
                 "RIAL SIGN": True,
             }
         )
@@ -123,10 +101,8 @@ def build_unified_contract(title: str = "", msg: str = "") -> dict[str, Any]:
         "metrics": metrics,
         "prompt_block": "\n".join(lines),
     }
-
-
 def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
-    """يرسم مخطط البنية المعمارية للطبقات الست لمنظومة Albaraa-AI-OS بخطوط عربية واضحة."""
+    """يرسم مخطط البنية المعمارية ثلاثي الأبعاد للطبقات الست لمنظومة Albaraa-AI-OS."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -138,59 +114,172 @@ def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
 
     fig = None
     try:
-        fig, ax = plt.subplots(figsize=(9.5, 5.4), dpi=250)
+        fig, ax = plt.subplots(figsize=(10.2, 6.8), dpi=180)
+        fig.patch.set_facecolor("#F8FAFC")
+        ax.set_facecolor("#F8FAFC")
         ax.set_xlim(0, 10)
-        ax.set_ylim(0, 7.5)
+        ax.set_ylim(0, 8.8)
         ax.axis("off")
 
+        header_box = patches.FancyBboxPatch(
+            (0.6, 7.85),
+            8.8,
+            0.72,
+            boxstyle="round,pad=0.05,rounding_size=0.16",
+            facecolor="#0B192C",
+            edgecolor="#D97706",
+            linewidth=1.8,
+        )
+        ax.add_patch(header_box)
         ax.text(
             5.0,
-            7.05,
-            format_arabic_plot_text("البنية المعمارية متعددة الطبقات لمنظومة Albaraa-AI-OS"),
+            8.21,
+            format_arabic_plot_text("المعمارية السداسية ثلاثية الأبعاد لمنظومة Albaraa-AI-OS"),
             fontproperties=font_prop,
             fontsize=14,
-            fontweight="bold",
-            color="#0B192C",
+            color="#FDE68A",
             ha="center",
             va="center",
         )
 
         layers = [
-            ("1. طبقة القنوات والواجهة (channels / whatsapp_server)", "#0B192C", "#FFD166"),
-            ("2. طبقة الأمن السيبراني والحوكمة (security: IAM, SafeGuard, Vault, Audit)", "#1E3E62", "#FFFFFF"),
-            ("3. طبقة النواة والتنسيق وتدوير المفاتيح (core: Orchestrator, EventBus, Failover)", "#0F766E", "#FFFFFF"),
-            ("4. طبقة الذكاء الاصطناعي والوكلاء المتخصصين (intelligence: RL, Memory, Agents)", "#1D4ED8", "#FFFFFF"),
-            ("5. طبقة المعالجة متعددة الوسائط (multimodal: Arabic NLP, Vision, Voice, Office)", "#B45309", "#FFFFFF"),
-            ("6. طبقة الرصد والتقييم والمقارنات المعيارية (telemetry: Monitor, Evolution, Lab)", "#4338CA", "#FFFFFF"),
+            (
+                "01",
+                "طبقة القنوات والواجهة الموحدة | Channels & Robotics",
+                "whatsapp_server.py • channels/robotics_bridge.py • ربط الويب وواتساب والروبوتات",
+                "#0F172A",
+                "#0284C7",
+                "#38BDF8",
+            ),
+            (
+                "02",
+                "طبقة الأمن السيبراني والحوكمة | Security & PDPL",
+                "iam_gateway • safe_guard • vault_masking • audit_ledger • حماية البيانات",
+                "#1E3A8A",
+                "#1D4ED8",
+                "#FBBF24",
+            ),
+            (
+                "03",
+                "طبقة النواة والتنسيق الذاتي | Core Orchestration",
+                "orchestrator • event_bus • core_ai • failover_cache • تدوير المفاتيح",
+                "#065F46",
+                "#047857",
+                "#34D399",
+            ),
+            (
+                "04",
+                "طبقة الذكاء والوكلاء المتخصصين | Multi-Agent AI",
+                "rl_router • memory_engine • research • builder • learning • التعلم المعزز",
+                "#1E40AF",
+                "#2563EB",
+                "#93C5FD",
+            ),
+            (
+                "05",
+                "طبقة المعالجة متعددة الوسائط | Multimodal & Arabic NLP",
+                "arabic_nlp • media_vision • media_reader/maker • office_tools • quality_engine",
+                "#9A3412",
+                "#C2410C",
+                "#FDBA74",
+            ),
+            (
+                "06",
+                "طبقة الرصد والتقييم المعياري | Telemetry & Benchmark",
+                "realtime_monitor • evolution_engine • benchmark_lab • القياس اللحظي",
+                "#3730A3",
+                "#4F46E5",
+                "#C7D2FE",
+            ),
         ]
 
-        y_top = 5.95
-        for label, bg_c, fg_c in layers:
-            rect = patches.FancyBboxPatch(
-                (0.8, y_top),
-                8.4,
-                0.72,
-                boxstyle="round,pad=0.06,rounding_size=0.12",
-                facecolor=bg_c,
-                edgecolor="#CBD5E1",
-                linewidth=1.2,
+        y_top = 6.72
+        for idx, (num, title_ar, sub_txt, bg_c, side_c, accent_c) in enumerate(layers):
+            shadow = patches.FancyBboxPatch(
+                (0.95, y_top - 0.09),
+                8.3,
+                0.86,
+                boxstyle="round,pad=0.04,rounding_size=0.14",
+                facecolor="#64748B",
+                alpha=0.28,
+                edgecolor="none",
             )
-            ax.add_patch(rect)
+            ax.add_patch(shadow)
+
+            depth_3d = patches.FancyBboxPatch(
+                (0.86, y_top - 0.045),
+                8.3,
+                0.86,
+                boxstyle="round,pad=0.04,rounding_size=0.14",
+                facecolor=side_c,
+                edgecolor="none",
+            )
+            ax.add_patch(depth_3d)
+
+            card = patches.FancyBboxPatch(
+                (0.8, y_top),
+                8.3,
+                0.86,
+                boxstyle="round,pad=0.04,rounding_size=0.14",
+                facecolor=bg_c,
+                edgecolor=accent_c,
+                linewidth=1.5,
+            )
+            ax.add_patch(card)
+
+            badge = patches.FancyBboxPatch(
+                (8.25, y_top + 0.14),
+                0.68,
+                0.58,
+                boxstyle="round,pad=0.02,rounding_size=0.12",
+                facecolor=accent_c,
+                edgecolor="none",
+            )
+            ax.add_patch(badge)
             ax.text(
-                5.0,
-                y_top + 0.36,
-                format_arabic_plot_text(label),
+                8.59,
+                y_top + 0.43,
+                num,
                 fontproperties=font_prop,
-                fontsize=10.5,
-                fontweight="bold",
-                color=fg_c,
+                fontsize=12,
+                color="#0F172A",
                 ha="center",
                 va="center",
             )
-            y_top -= 0.98
+
+            ax.text(
+                4.55,
+                y_top + 0.56,
+                format_arabic_plot_text(title_ar),
+                fontproperties=font_prop,
+                fontsize=11,
+                color="#FFFFFF",
+                ha="center",
+                va="center",
+            )
+            ax.text(
+                4.55,
+                y_top + 0.22,
+                format_arabic_plot_text(sub_txt),
+                fontproperties=font_prop,
+                fontsize=8.5,
+                color=accent_c,
+                ha="center",
+                va="center",
+            )
+
+            if idx < len(layers) - 1:
+                ax.annotate(
+                    "",
+                    xy=(4.95, y_top - 0.22),
+                    xytext=(4.95, y_top - 0.04),
+                    arrowprops=dict(arrowstyle="<->", color="#D97706", lw=1.8),
+                )
+
+            y_top -= 1.12
 
         plt.tight_layout()
-        plt.savefig(out_path, dpi=250, bbox_inches="tight", facecolor="#FFFFFF")
+        plt.savefig(out_path, dpi=180, bbox_inches="tight", facecolor="#F8FAFC")
         return out_path if os.path.exists(out_path) else ""
     except Exception:
         return ""

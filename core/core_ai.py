@@ -38,8 +38,10 @@ def _build_url(*parts: str) -> str:
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; AlbaraaTechCopilot/3.0)"})
 
-FAST_TIMEOUT = 35
-DEEP_TIMEOUT = 180
+FAST_TIMEOUT = 25
+DEEP_TIMEOUT = 60
+_BUSY_MODELS: dict[str, float] = {}
+
 DEEP_MODES = {"office", "reasoning", "coding", "agent_deep", "arabic"}
 
 # --- تحميل وتحديث المفاتيح الجديدة من متغيرات البيئة مباشرة ---
@@ -98,7 +100,8 @@ MODE_ROUTING: dict[str, list[str]] = {
 }
 
 GEMINI_FAST_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash")
-GEMINI_DEEP_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash")
+GEMINI_DEEP_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite")
+
 
 MISTRAL_CHAT_URL = _build_url("api.", "mistral.ai", "/v1/chat/completions")
 OPENROUTER_CHAT_URL = _build_url("openrouter.ai", "/api/v1/chat/completions")
@@ -235,41 +238,42 @@ def sb(method: str, table: str, data: Any = None, q: str = "") -> Any:
 
 
 def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
+    clean_body = str(text or "").strip()
     instances = get_green_instances()
-    if not instances or not chat_id:
+    if not instances or not chat_id or not clean_body:
         return None
     target = chat_id if "@" in chat_id else f"{chat_id}@c.us"
     base = GREEN_BASE.rstrip("/")
-
-    for gid, gtok in instances:
-        tag = f"GreenAPI:{gid[-4:]}"
-        if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(tag):
-            continue
-
-        url = _build_green_url(base, gid, gtok, "sendMessage")
-        try:
-            res = SESSION.post(url, json={"chatId": target, "message": text}, timeout=15)
-            if res.status_code == 200:
-                data = res.json()
-                if hasattr(FAILOVER, "record_success"):
-                    FAILOVER.record_success(tag)
-                print(f"OUT [{gid[-4:]}] -> {target}: {json.dumps(data)}", flush=True)
-                return data
-
-            err_txt = res.text[:140]
-            print(f"WA Err [{gid[-4:]}] [{res.status_code}]: {err_txt}", flush=True)
-            if res.status_code in (466, 401, 403, 429) or "QUOTE_ALLOWED" in err_txt:
+    chunks = [clean_body[i:i + 3500] for i in range(0, len(clean_body), 3500)]
+    last_data = None
+    for part in chunks:
+        for gid, gtok in instances:
+            tag = f"GreenAPI:{gid[-4:]}"
+            if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(tag):
+                continue
+            url = _build_green_url(base, gid, gtok, "sendMessage")
+            try:
+                res = SESSION.post(url, json={"chatId": target, "message": part}, timeout=20)
+                if res.status_code == 200:
+                    last_data = res.json()
+                    if hasattr(FAILOVER, "record_success"):
+                        FAILOVER.record_success(tag)
+                    print(f"OUT [{gid[-4:]}] -> {target}: {part[:45]}", flush=True)
+                    break
+                err_txt = res.text[:140]
+                print(f"WA Err [{gid[-4:]}] [{res.status_code}]: {err_txt}", flush=True)
+                if res.status_code in (466, 401, 403):
+                    if hasattr(FAILOVER, "record_failure"):
+                        FAILOVER.record_failure(tag)
+                    _notify_key_depleted(tag, f"كود {res.status_code}")
+                    continue
+            except Exception as exc:
+                print(f"WA Conn Err [{gid[-4:]}]: {exc}", flush=True)
                 if hasattr(FAILOVER, "record_failure"):
                     FAILOVER.record_failure(tag)
-                _notify_key_depleted(tag, f"كود {res.status_code}")
                 continue
-        except Exception as exc:
-            print(f"WA Conn Err [{gid[-4:]}]: {exc}", flush=True)
-            if hasattr(FAILOVER, "record_failure"):
-                FAILOVER.record_failure(tag)
-            continue
+    return last_data
 
-    return None
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     return [{"role": "system", "content": full_sys}, {"role": "user", "content": prompt}]
@@ -334,16 +338,18 @@ def _ask_gemini(
     deep: bool = False,
     timeout: int = FAST_TIMEOUT,
 ) -> tuple[Optional[str], int]:
-    full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
+    full_sys = f"{system}\n{NO_BRANDING_RULE}".strip()
     payload: dict[str, Any] = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": temp, "maxOutputTokens": max(max_tokens, 16384)},
+        "generationConfig": {"temperature": temp, "maxOutputTokens": max_tokens},
         "systemInstruction": {"parts": [{"text": full_sys}]},
     }
-    gem_base = URLS.get("gemini") or _build_url("generativelanguage.", "googleapis.com", "/v1beta/models/")
+    gem_base = URLS.get("gemini") or _build_url("https://googleapis.com", "/v1beta/models/")
     models = GEMINI_DEEP_MODELS if deep else GEMINI_FAST_MODELS
     last_status = 0
     for model in models:
+        if time.time() < _BUSY_MODELS.get(model, 0):
+            continue
         data, status = _post(
             f"{gem_base}{model}:generateContent?key={key}",
             payload,
@@ -352,18 +358,22 @@ def _ask_gemini(
         )
         last_status = status
         try:
-            candidates = (data or {}).get("candidates") or []
+            candidates = (data or {}).get("candidates", [])
             first_cand = next(iter(candidates), {})
-            parts = first_cand.get("content", {}).get("parts") or []
+            parts = first_cand.get("content", {}).get("parts", [])
             first_part = next(iter(parts), {})
             text = first_part.get("text", "")
             if isinstance(text, str) and text.strip():
                 return text.strip(), 200
         except (TypeError, AttributeError):
             pass
-        if status in (429, 503):
-            time.sleep(0.8)
+        if status == 503:
+            _BUSY_MODELS[model] = time.time() + 180
+            continue
+        if status == 429:
+            time.sleep(0.5)
     return None, last_status
+
 
 
 def _ask_cohere(

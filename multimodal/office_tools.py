@@ -147,11 +147,11 @@ def _detect_font(msg: str) -> str:
 
 
 def _get_saved_local_or_db_logos(max_logos: int = 2) -> list[str]:
-    """جلب الشعارات الرسمية بخلفية شفافة نظيفة من الأصول المحلية أو GitHub أو Supabase."""
+    """جلب الشعارات الرسمية بخلفية شفافة بالترتيب الرسمي: المؤسسة العامة للتدريب التقني والمهني ثم أكاديمية التعلم."""
     from multimodal.media_maker import fetch_dynamic_logo
     found: list[str] = []
-    # 1. المحاولة الأولى عبر محرك الشعارات الشفافة (أكاديمية التعلم ثم المؤسسة العامة للتدريب التقني والمهني)
-    for entity in ("أكاديمية التعلم", "المؤسسة العامة للتدريب التقني والمهني"):
+    # الترتيب الرسمي المطابق لمسودة البحث: 1- المؤسسة العامة للتدريب التقني والمهني (وسط) | 2- أكاديمية التعلم (يسار)
+    for entity in ("المؤسسة العامة للتدريب التقني والمهني", "أكاديمية التعلم"):
         try:
             p = fetch_dynamic_logo(entity)
             if p and os.path.exists(p) and os.path.getsize(p) > 500 and p not in found:
@@ -160,7 +160,6 @@ def _get_saved_local_or_db_logos(max_logos: int = 2) -> list[str]:
                     return found
         except Exception:
             pass
-
     # 2. جلب احتياطي مباشر من أصول النظام (محلياً أو من GitHub)
     try:
         os.makedirs("assets/logos", exist_ok=True)
@@ -212,14 +211,13 @@ def _get_saved_local_or_db_logos(max_logos: int = 2) -> list[str]:
 
 
 def _extract_and_fetch_logos(msg: str, max_logos: int = 2) -> list[str]:
-    """جلب الشعارات المعتمدة بحسب نوع المستند (أكاديمي/سيرة ذاتية للبراء مقابل تجاري)."""
+    """جلب الشعارات المعتمدة بحسب نوع المستند بالترتيب الرسمي (المؤسسة ثم الأكاديمية)."""
     from multimodal.media_maker import fetch_dynamic_logo
     low = (msg or "").lower()
     is_thesis = _is_academic_thesis(msg)
     is_personal_cv = any(k in low for k in ("سيرة", "سيره", "الذاتية", "الذاتيه", "cv")) or _is_albaraa_thesis(msg)
     paths: list[str] = []
 
-    # عزل المسار التجاري: الشعارات الرسمية المحفوظة تُستخدم للأبحاث الأكاديمية أو السيرة الذاتية للبراء
     if is_thesis or is_personal_cv:
         paths = _get_saved_local_or_db_logos(max_logos=max_logos)
         if len(paths) >= 2:
@@ -227,7 +225,7 @@ def _extract_and_fetch_logos(msg: str, max_logos: int = 2) -> list[str]:
 
     entities: list[str] = []
     if is_thesis or is_personal_cv:
-        entities.extend(["أكاديمية التعلم", "المؤسسة العامة للتدريب التقني والمهني"])
+        entities.extend(["المؤسسة العامة للتدريب التقني والمهني", "أكاديمية التعلم"])
     else:
         for o in ("المؤسسة العامة للتدريب التقني والمهني", "أكاديمية التعلم", "رؤية 2030"):
             if o in msg and o not in entities:
@@ -314,6 +312,8 @@ def _fetch_real_academic_refs(topic: str, limit: int = 18) -> tuple[str, str]:
         except Exception:
             pass
     return "\n".join(refs_apa), "\n\n".join(refs_abstracts)
+
+
 def _fetch_visual(query: str, out_path: str) -> str:
     """يجلب المخطط المعماري النظيف باللغة العربية أولاً، مع توليد صورة توضيحية احتياطية عند الحاجة."""
     try:
@@ -324,7 +324,6 @@ def _fetch_visual(query: str, out_path: str) -> str:
             return arch_path
     except Exception:
         pass
-
     try:
         clean_q = re.sub(
             r"\b(?:academic|research|report|cover|بحث|دراسة|تقرير|غلاف)\b",
@@ -506,20 +505,18 @@ def _build_word_doc(
     doc = Document()
     doc.core_properties.author = ""
     doc.core_properties.last_modified_by = ""
-    # تفعيل التحديث التلقائي لحقول الصفحات والفهرس عند فتح الملف
     doc.settings.element.append(parse_xml(f'<w:updateFields {nsdecls("w")} w:val="true"/>'))
 
     for sec in doc.sections:
         sec.page_width = Mm(210)
         sec.page_height = Mm(297)
-        sec.top_margin = Mm(22)
-        sec.bottom_margin = Mm(22)
-        sec.left_margin = Mm(20)
-        sec.right_margin = Mm(20)
+        sec.top_margin = Mm(20)
+        sec.bottom_margin = Mm(20)
+        sec.left_margin = Mm(18)
+        sec.right_margin = Mm(18)
         sec.different_first_page_header_footer = bool(with_cover)
         sec._sectPr.append(OxmlElement("w:bidi"))
 
-        # إضافة إطار رسمي للصفحات
         pg_borders = parse_xml(
             f'<w:pgBorders {nsdecls("w")} w:offsetFrom="page">'
             '<w:top w:val="double" w:sz="8" w:space="20" w:color="0B192C"/>'
@@ -571,7 +568,7 @@ def _build_word_doc(
         sa_pt: float = 6,
         align=WD_ALIGN_PARAGRAPH.RIGHT,
         line_spacing: float = 1.5,
-    ) -> None:
+    ) -> Any:
         clean_txt = _clean_generated_text(text)
         p = target.add_paragraph() if hasattr(target, "add_paragraph") else target
         p.alignment = align
@@ -591,7 +588,7 @@ def _build_word_doc(
             )
         )
         rpr.append(OxmlElement("w:rtl"))
-
+        return p
     def _append_albaraa_cv_page() -> None:
         """إضافة صفحة السيرة الذاتية الرسمية للبراء بسحب البيانات والروابط المحمية من memory_engine."""
         cv_data = get_albaraa_cv_dict()
@@ -644,14 +641,72 @@ def _build_word_doc(
     cover, mid_img, chart_img = "", "", ""
     meta = meta_info or {}
     if with_cover:
-        if logos:
-            # ترتيب الشعارين أفقياً بجانب بعضهما في أعلى الغلاف داخل جدول بدون حدود
+        # الترويسة الرسمية المطابقة لمسودة البحث: يمين (الكليشة الرسمية) | وسط (شعار المؤسسة) | يسار (شعار الأكاديمية)
+        if is_thesis and meta.get("header_org"):
+            hdr_tbl = doc.add_table(rows=1, cols=3)
+            hdr_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+            hdr_tbl.autofit = False
+            hdr_tbl._tbl.tblPr.append(OxmlElement("w:bidiVisual"))
+            hdr_tbl._tbl.tblPr.append(
+                parse_xml(
+                    f'<w:tblBorders {nsdecls("w")}>'
+                    '<w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+                    '<w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+                    '<w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+                    '<w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+                    '<w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+                    '<w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+                    '</w:tblBorders>'
+                )
+            )
+            col_widths = [Inches(3.1), Inches(2.1), Inches(1.7)]
+            for ci_w, w_val in enumerate(col_widths):
+                hdr_tbl.columns[ci_w].width = w_val
+                hdr_tbl.cell(0, ci_w).width = w_val
+                hdr_tbl.cell(0, ci_w).vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+
+            # 1. العمود الأيمن: الكليشة الرسمية للمملكة والمؤسسة
+            c_right = hdr_tbl.cell(0, 0)
+            p_right = c_right.paragraphs[0]
+            _add(
+                p_right,
+                str(meta["header_org"]).strip(),
+                12.5,
+                True,
+                (15, 23, 42),
+                sb_pt=0,
+                sa_pt=2,
+                align=WD_ALIGN_PARAGRAPH.CENTER,
+                line_spacing=1.25,
+            )
+
+            # 2. العمود الأوسط: شعار المؤسسة العامة للتدريب التقني والمهني
+            c_mid = hdr_tbl.cell(0, 1)
+            p_mid = c_mid.paragraphs[0]
+            p_mid.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            if logos and len(logos) >= 1 and os.path.exists(logos[0]):
+                try:
+                    p_mid.add_run().add_picture(logos[0], width=Inches(1.85))
+                except Exception:
+                    pass
+
+            # 3. العمود الأيسر: شعار أكاديمية التعلم
+            c_left = hdr_tbl.cell(0, 2)
+            p_left = c_left.paragraphs[0]
+            p_left.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            if logos and len(logos) >= 2 and os.path.exists(logos[1]):
+                try:
+                    p_left.add_run().add_picture(logos[1], width=Inches(1.45))
+                except Exception:
+                    pass
+            doc.add_paragraph()
+        elif logos:
             logo_list = logos[:2]
             ltbl = doc.add_table(rows=1, cols=len(logo_list))
             ltbl.alignment = WD_TABLE_ALIGNMENT.CENTER
             ltbl.autofit = False
-            tbl_pr = ltbl._tbl.tblPr
-            tbl_pr.append(
+            ltbl._tbl.tblPr.append(OxmlElement("w:bidiVisual"))
+            ltbl._tbl.tblPr.append(
                 parse_xml(
                     f'<w:tblBorders {nsdecls("w")}>'
                     '<w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
@@ -669,7 +724,7 @@ def _build_word_doc(
                 cell_l.width = col_w
                 cell_l.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
                 p_l = cell_l.paragraphs[0]
-                p_l.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p_l.alignment = WD_ALIGN_PARAGRAPH.RIGHT if idx_l == 0 else WD_ALIGN_PARAGRAPH.LEFT
                 p_l.paragraph_format.space_before = Pt(2)
                 p_l.paragraph_format.space_after = Pt(6)
                 try:
@@ -678,16 +733,9 @@ def _build_word_doc(
                     pass
             doc.add_paragraph()
 
-        if is_thesis:
-            if meta.get("header_org"):
-                for h_line in str(meta["header_org"]).split("\n"):
-                    if h_line.strip():
-                        _add(doc, h_line.strip(), 14, True, (15, 23, 42), 1, 3, align=WD_ALIGN_PARAGRAPH.CENTER, line_spacing=1.35)
-                doc.add_paragraph()
-        elif meta.get("client_org"):
+        if not is_thesis and meta.get("client_org"):
             _add(doc, str(meta["client_org"]).strip(), 15, True, (15, 23, 42), 1, 4, align=WD_ALIGN_PARAGRAPH.CENTER, line_spacing=1.35)
             doc.add_paragraph()
-
 
         tbl_cov = doc.add_table(rows=1, cols=1)
         tbl_cov.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -721,7 +769,6 @@ def _build_word_doc(
 
         _add(doc, f"تاريخ الإصدار: {today_dates()}", 12, False, (100, 116, 139), 12, 2, align=WD_ALIGN_PARAGRAPH.CENTER)
         doc.add_page_break()
-
     def _add_bookmark(paragraph: Any, bm_name: str, bm_id: int) -> None:
         start = OxmlElement("w:bookmarkStart")
         start.set(f"{{{nsdecls('w').split('\"')[1]}}}id", str(bm_id))
@@ -848,11 +895,9 @@ def _build_word_doc(
     for idx, (sec_title, body, new_page) in enumerate(sections, 1):
         if new_page and idx > 1:
             doc.add_page_break()
-
         bm_name = f"SEC_BM_{idx}"
         if "فهرس المحتويات" in sec_title:
-            p_toc = doc.add_paragraph()
-            _add(p_toc, sec_title, 18, True, (11, 25, 44), 8, 12, align=WD_ALIGN_PARAGRAPH.CENTER)
+            p_toc = _add(doc, sec_title, 18, True, (11, 25, 44), 8, 12, align=WD_ALIGN_PARAGRAPH.CENTER)
             _add_bookmark(p_toc, bm_name, idx)
 
             tbl_idx = doc.add_table(rows=len(sections) + 1, cols=3)
@@ -872,8 +917,7 @@ def _build_word_doc(
                 _add_pageref(next(iter(tbl_idx.cell(i, 2).paragraphs)), f"SEC_BM_{i}")
             continue
 
-        p_sec = doc.add_paragraph()
-        _add(p_sec, sec_title, 17, True, (11, 25, 44), 12, 8, align=WD_ALIGN_PARAGRAPH.RIGHT)
+        p_sec = _add(doc, sec_title, 17, True, (11, 25, 44), 12, 8, align=WD_ALIGN_PARAGRAPH.RIGHT)
         _add_bookmark(p_sec, bm_name, idx)
 
         allow_tbl = _is_table_allowed_section(sec_title)
@@ -888,9 +932,16 @@ def _build_word_doc(
         for wrong_f, right_f in _MODULE_TYPO_FIXES.items():
             clean_body = clean_body.replace(wrong_f, right_f)
 
+        norm_sec_title = re.sub(r"^#+\s*", "", sec_title).strip()
+        sub_sec_part = norm_sec_title.split("—")[-1].strip() if "—" in norm_sec_title else norm_sec_title
+
         for line in clean_body.split("\n"):
             cl = line.strip().replace("**", "").replace("__", "").replace("`", "")
             cl = re.sub(r"\(\s*\d+\s*كلمة\s*\)", "", cl).strip()
+            cl_no_hash = re.sub(r"^#+\s*", "", cl).strip()
+            # منع تكرار عنوان القسم الرئيسي إذا أعاد النموذج كتابته في أول سطر
+            if cl_no_hash in (norm_sec_title, sub_sec_part):
+                continue
             if (
                 not cl
                 or re.match(r"^[\-\*\=_]{3,}$", cl)
@@ -959,7 +1010,6 @@ def _build_word_doc(
                     pc = doc.add_paragraph()
                     pc.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     pc.add_run().add_picture(chart_img, width=Inches(5.8))
-
             if table_rows and len(table_rows) > 1 and isinstance(table_rows, list) and isinstance(table_rows[0], list):
                 _add(doc, "📊 جدول المقارنة والمؤشرات التحليلية", 15, True, (11, 25, 44), 12, 6)
                 num_cols = max((len(r) for r in table_rows if isinstance(r, list)), default=1)
@@ -1080,7 +1130,6 @@ def _sanitize_thesis_text(text: str, sec_title: str) -> str:
             table_headers.clear()
             lines_out.append(line)
             continue
-
         # تنظيف علامات العناوين الخام # في بداية السطر مع الحفاظ على النص
         if s_line.startswith("#"):
             s_line = re.sub(r"^#+\s*", "", s_line).strip()
@@ -1243,8 +1292,7 @@ def make_word(cid: str, msg: str) -> None:
                 (
                     "حدد الأهداف التفصيلية للبحث (6 أهداف إجرائية)، والحدود الموضوعية والمكانية (أكاديمية التعلّم بالرياض) والزمانية (الفصل التدريبي 1448هـ)، والتعريفات الإجرائية للمصطلحات التقنية الأساسية المطابقة لملفات مستودع GitHub الفعلي فقط."
                     if is_albaraa
-
-                else f"حدد الأهداف التفصيلية للبحث (6 أهداف إجرائية)، والحدود الموضوعية والمكانية والزمانية، والتعريفات الإجرائية للمصطلحات الأساسية لموضوع ({title}) بإسهاب أكاديمي وتفصيل شامل."
+                    else f"حدد الأهداف التفصيلية للبحث (6 أهداف إجرائية)، والحدود الموضوعية والمكانية والزمانية، والتعريفات الإجرائية للمصطلحات الأساسية لموضوع ({title}) بإسهاب أكاديمي وتفصيل شامل."
                 ),
             ),
             (
@@ -1307,7 +1355,7 @@ def make_word(cid: str, msg: str) -> None:
             (
                 "الملحق (2): دليل التشغيل والمواصفات الفنية لوحدات المنظومة",
                 False,
-                "اعرض جدولاً فنياً شاملاً ومكتملاً يوثق جميع وحدات المنظومة البرمجية الحقيقية (25 وحدة برمجية موزعة على 6 طبقات + 3 ملفات جذر وتشغيل رئيسية: main.py و whatsapp_server.py و requirements.txt / Dockerfile بإجمالي 28 صفاً مكتملاً دون اختصار أو وضع نقاط)، مدخلاتها، مخرجاتها، وآليات ضمان الجودة والاعتمادية فيها كمرجع تطبيقي للمقيمين والمشتركين.",
+                "اعرض جدولاً فنياً شاملاً ومكتملاً يوثق جميع ملفات المنظومة البرمجية الحقيقية (28 صفاً مكتملاً من صف 1 إلى صف 28 دون اختصار أو وضع نقاط): يبدأ بالصف 1 (main.py)، الصف 2 (whatsapp_server.py)، ثم ملفات النواة الـ 6 (صفوف 3-8)، ثم الأمن الـ 4 (صفوف 9-12)، ثم الوسائط المتعددة الـ 7 (صفوف 13-19)، ثم الذكاء والذاكرة الـ 6 (صفوف 20-25)، ثم القنوات الروبوتية (صف 26: channels/robotics_bridge.py)، ثم الرصد والتقييم الـ 3 كاملة (صف 27: telemetry/realtime_monitor.py، صف 28: telemetry/evolution_engine.py و telemetry/benchmark_lab.py مع الإشارة لملفات البيئة requirements.txt و Dockerfile)، مع بيان المدخلات، المخرجات، وآليات ضمان الجودة والاعتمادية لكل صف باختصار مركز حتى يكتمل الجدول 100%.",
             ),
         ])
         plan = full_plan[:4] if is_partial_custom else full_plan
@@ -1316,7 +1364,6 @@ def make_word(cid: str, msg: str) -> None:
             contract = build_unified_contract() or contract
         except Exception:
             contract = contract or {}
-
 
         contract_prompt_block = contract.get("prompt_block", "")
         metrics_list = contract.get("metrics", [])
@@ -1327,7 +1374,6 @@ def make_word(cid: str, msg: str) -> None:
                 if isinstance(m, dict)
             ]
         )
-
         repo_context = (
             "\nالبنية المعمارية الحقيقية للمنظومة في GitHub (التزم بدقة بالأعداد والأسماء التالية دون أي تضارب، ويُمنع ذكر أي ملف غير موجود مثل web_server.py أو docker-compose.yml أو config.py بدون مسار core/):\n"
             "- ملفات الجذر والتشغيل الرئيسية (2 ملفات): نقطة التشغيل (main.py)، بوابة القنوات الموحدة للويب وواتساب (whatsapp_server.py)، وملف الاعتماديات/التشغيل (requirements.txt / Dockerfile).\n"
@@ -1361,7 +1407,7 @@ def make_word(cid: str, msg: str) -> None:
                 f"{repo_context}\n"
                 "قواعد صارمة لمنع التكرار وضمان الجودة وتجاوز 42 صفحة:\n"
                 "1. اكتب محتوى أصيلاً وموسعاً وجديداً كلياً يخص هذا القسم فقط؛ يُمنع منعاً باتاً إعادة كتابة المقدمات أو تعريف المنظومة من الصفر إذا سبق شرحه.\n"
-                "2. قسّم القسم إلى عناوين فرعية مرقمة وفقرات أكاديمية رصينة ومفصلة (طول الفقرة 5-7 أسطر) مع شواهد تحليلية دقيقة.\n"
+                "2. قسّم القسم إلى عناوين فرعية مرقمة وفقرات أكاديمية رصينة ومفصلة (طول الفقرة 5-7 أسطر) مع شواهد تحليلية دقيقة، ولا تكتب عنوان القسم الرئيسي مرة أخرى في أول سطر.\n"
                 "3. يُمنع تكرار اسم الباحث الكامل داخل متن الفصول؛ يُذكر في الغلاف والإهداء والسيرة الذاتية فقط.\n"
                 "4. يُمنع اختراع مراجع افتراضية أو سنوات مستقبلية أو كتابة مقدمات ترحيبية أو اعتذارات أو وسوم HTML.\n"
                 "5. يُمنع اختصار أي جدول بوضع نقاط (...)؛ اكتب جميع الصفوف كاملة، واختم كل فقرة بجملة مكتملة المعنى.\n"
@@ -1549,7 +1595,6 @@ def make_word(cid: str, msg: str) -> None:
     sections: list[tuple[str, str, bool]] = [("فهرس المحتويات", "", True)]
     covered_exec: list[str] = []
     seen_exec_sentences: set[str] = set()
-
     for idx, h in enumerate(heads, 1):
         prev_ctx = "\n".join(covered_exec) if covered_exec else "بداية التقرير."
         if is_ac:
@@ -1665,6 +1710,7 @@ def make_word(cid: str, msg: str) -> None:
         body_font_size=14.0 if is_ac else 13.0,
         is_thesis=False,
     )
+
 def make_excel(cid: str, msg: str) -> None:
     import matplotlib
     import openpyxl
@@ -1977,6 +2023,7 @@ def make_excel(cid: str, msg: str) -> None:
     del wb
     gc.collect()
 
+
 def _inject_slide_animation(slide: Any) -> None:
     from lxml import etree
 
@@ -1986,6 +2033,7 @@ def _inject_slide_animation(slide: Any) -> None:
         slide._element.append(etree.fromstring(trans_xml))
     except Exception:
         pass
+
 
 def make_pptx(cid: str, msg: str) -> None:
     from pptx import Presentation
@@ -2124,7 +2172,8 @@ def make_pptx(cid: str, msg: str) -> None:
     if is_albaraa_ppt:
         _p(
             tf0,
-            "إعداد: البراء بن إسماعيل ميان  |  دبلوم الذكاء الاصطناعي — أكاديمية التعلّم (الرياض)",
+
+            "إعداد المتدرب: البراء بن إسماعيل ميان  |  دبلوم الذكاء الاصطناعي — أكاديمية التعلّم بالرياض",
             16,
             RGBColor(226, 232, 240),
             sp=22,
@@ -2249,6 +2298,7 @@ def make_pptx(cid: str, msg: str) -> None:
     _drop(path, *temp_imgs, *tmp_logos)
     del prs
     gc.collect()
+
 
 def make_live_powerbi(cid: str, msg: str) -> None:
     send_msg(cid, "📊 جاري بناء لوحة القيادة التفاعلية الحية وتجهيز رابط التعديل المباشر...")

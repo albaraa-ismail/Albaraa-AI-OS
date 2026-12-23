@@ -45,10 +45,19 @@ def _mark_seen(mid: str) -> bool:
         return False
     if mid in SEEN:
         return True
+    try:
+        hit = sb("GET", "self_learning_logs", q=f"?user_role=eq.msg_{mid}&limit=1")
+        if isinstance(hit, list) and hit:
+            SEEN.add(mid)
+            return True
+        sb("POST", "self_learning_logs", {"user_role": f"msg_{mid}", "lesson_learned": "seen", "is_active": False})
+    except Exception:
+        pass
     if len(SEEN) > 500:
         SEEN.clear()
     SEEN.add(mid)
     return False
+
 
 def _enrich_for_tech_or_web(cid: str, task: str) -> str:
     """يغذي طلبات المواقع والبرامج والقدرات المتقدمة بأحدث المعلومات الهندسية والتقنية قبل البناء."""
@@ -409,7 +418,7 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
         return
 
     if any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية", "تدريب تعاوني", "بحث بديل", "40 ورقة", "40 صفحة", "مشروع تخرج")):
-        safe_run(_run_with_tip, make_word, cid, clean)
+        safe_run(_run_with_tip, lambda c, t: run_task(c, t, "admin" if is_admin else "user", user_tag), cid, clean)
         return
 
     task_routes = [

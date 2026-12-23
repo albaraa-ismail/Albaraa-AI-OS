@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from core.config import FISH_KEY, MY_VOICE_ID, URLS
 from core.core_ai import SESSION, ai_ask, sb
+from intelligence.memory_engine import get_system_assets
 from multimodal.office_tools import make_pptx
 from multimodal.pro_capabilities import send_file
 
@@ -42,10 +43,10 @@ def _norm_ar(text: str) -> str:
     return re.sub(r"[^\w\s]", " ", s).strip()
 
 
-def _make_transparent_bg(img: Image.Image, tolerance: int = 240) -> Image.Image:
+def _make_transparent_bg(img: Image.Image, tolerance: int = 245) -> Image.Image:
     """
     تحويل الخلفية البيضاء في الشعارات إلى خلفية شفافة تلقائياً
-    لتندمج باحترافية في أغلفة Word وشرائح PowerPoint.
+    مع الحفاظ على تفاصيل الألوان الفاتحة داخل الشعار.
     """
     rgba = img.convert("RGBA")
     data = np.array(rgba)
@@ -80,31 +81,44 @@ def _is_valid_logo_image(img: Image.Image, title: str, url: str, entity_name: st
 
 
 def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -> str | None:
-    """تجلب الشعار من الأصول المحلية المعتمدة، ثم مكتبة Supabase، ثم الويب."""
+    """تجلب الشعار من الأصول المحلية المعتمدة أو GitHub، ثم مكتبة Supabase، ثم الويب."""
     if not entity_name or not entity_name.strip():
         return None
     os.makedirs(save_dir, exist_ok=True)
     safe_name = "".join(c if c.isalnum() else "_" for c in entity_name.strip())
-    output_path = os.path.join(save_dir, f"{safe_name}_v3.png")
-    if os.path.exists(output_path):
+    output_path = os.path.join(save_dir, f"{safe_name}_v4.png")
+    if os.path.exists(output_path) and os.path.getsize(output_path) > 500:
         return output_path
 
     norm_ent = _norm_ar(entity_name)
 
-    # 0. التحقق أولاً من الشعارات الرسمية المحفوظة محلياً في المستودع
+    # 0. التحقق أولاً من الشعارات الرسمية المحفوظة محلياً أو عبر روابط GitHub في memory_engine
     local_assets = [
         (("اكاديمية", "تعلم", "aol", "academy"), "assets/logos/IMG_0484.jpeg"),
         (("تدريب", "تقني", "مهني", "اهلي", "tvtc"), "assets/logos/IMG_0486.jpeg"),
     ]
     for keys, local_file in local_assets:
-        if any(k in norm_ent for k in keys) and os.path.exists(local_file):
-            try:
-                img = Image.open(local_file)
-                img = _make_transparent_bg(img)
-                img.save(output_path, format="PNG")
-                return output_path
-            except Exception:
-                pass
+        if any(k in norm_ent for k in keys):
+            if not os.path.exists(local_file):
+                try:
+                    os.makedirs(os.path.dirname(local_file), exist_ok=True)
+                    for asset in get_system_assets().values():
+                        if asset.get("local_path") == local_file and asset.get("github_url"):
+                            resp = SESSION.get(asset["github_url"], timeout=10)
+                            if resp.status_code == 200 and len(resp.content) > 500:
+                                with open(local_file, "wb") as f:
+                                    f.write(resp.content)
+                            break
+                except Exception:
+                    pass
+            if os.path.exists(local_file) and os.path.getsize(local_file) > 500:
+                try:
+                    img = Image.open(local_file)
+                    img = _make_transparent_bg(img)
+                    img.save(output_path, format="PNG")
+                    return output_path
+                except Exception:
+                    pass
 
     # 1. البحث الذكي في مكتبة الشعارات الدائمة (Supabase) مع دعم الفروع والمرادفات
     try:
@@ -275,24 +289,22 @@ def make_voice_note(cid: str, msg: str) -> None:
 
 
 def make_sticker(cid: str, text_or_topic: str) -> None:
-    clean_txt = STICKER_TRIGGER_RE.sub("", text_or_topic.strip()).strip()[:30] or "تم الإنجاز"
-    if re.search(r"[\u0600-\u06FF]", clean_txt):
-        import arabic_reshaper
-        from bidi.algorithm import get_display
+    from multimodal.quality_engine import format_arabic_plot_text, get_arabic_font_prop
 
-        reshaped = get_display(arabic_reshaper.reshape(clean_txt), base_dir="R")
-    else:
-        reshaped = clean_txt
+    get_arabic_font_prop()
+    clean_txt = STICKER_TRIGGER_RE.sub("", text_or_topic.strip()).strip()[:30] or "تم الإنجاز"
+    reshaped = format_arabic_plot_text(clean_txt)
 
     img = Image.new("RGBA", (512, 512), (11, 25, 44, 245))
     draw = ImageDraw.Draw(img)
     draw.rounded_rectangle([20, 20, 492, 492], radius=60, outline=(255, 209, 102, 255), width=8)
     font = None
     for fp in (
+        "/tmp/Tajawal-Bold.ttf",
+        "/tmp/Cairo-Bold.ttf",
         "/tmp/NotoSansArabic-Bold.ttf",
-        "/tmp/Amiri-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     ):
         if os.path.exists(fp):
             font = ImageFont.truetype(fp, 44)

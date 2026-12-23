@@ -371,7 +371,7 @@ def _ask_gemini(
             _BUSY_MODELS[model] = time.time() + 180
             continue
         if status == 429:
-            time.sleep(0.5)
+            break
     return None, last_status
 
 
@@ -548,7 +548,7 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
                 except (TypeError, AttributeError):
                     pass
                 if status in (429, 503):
-                    time.sleep(1.0)
+                    break
 
 
     # احتياطي تحليل الصور عبر Mistral Pixtral إذا انشغلت مفاتيح Gemini

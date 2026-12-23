@@ -1,5 +1,6 @@
 from core.core_ai import ai_ask
 
+
 class BuilderAgent:
     """وكيل التطوير والهندسة البرمجية لبناء الأكواد والأنظمة المتكاملة."""
 

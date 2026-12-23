@@ -10,7 +10,7 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls
-from docx.shared import Pt as DocPt, RGBColor
+from docx.shared import Mm, Pt as DocPt, RGBColor
 from hijridate import Gregorian
 
 from core.config import GREEN_BASE
@@ -91,17 +91,20 @@ def _export_styled_doc(cid: str, title: str, body: str, domain_tag: str, file_pr
     date_str = _dates()
 
     doc = Document()
+    for section in doc.sections:
+        section.page_width = Mm(210)
+        section.page_height = Mm(297)
     doc.core_properties.author = ""
     doc.core_properties.last_modified_by = ""
     doc.styles["Normal"].font.name = "Arial"
-    doc.styles["Normal"].font.size = DocPt(12.5)
+    doc.styles["Normal"].font.size = DocPt(14)
     tbl = doc.add_table(rows=1, cols=1)
     cell = tbl.cell(0, 0)
     cell._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="0B192C"/>'))
     p0 = cell.paragraphs[0]
     _set_rtl(p0)
     _style_run(p0.add_run(f"{title}\n"), 18, RGBColor(255, 209, 102), bold=True)
-    _style_run(p0.add_run(f"تاريخ الإصدار: {date_str}  |  {domain_tag}"), 10.5, RGBColor(255, 255, 255))
+    _style_run(p0.add_run(f"تاريخ الإصدار: {date_str}  |  {domain_tag}"), 11, RGBColor(255, 255, 255))
 
     heading_prefixes = ("#", "1.", "2.", "3.", "4.", "5.", "أولاً", "ثانياً", "ثالثاً")
     for line in governed_body.split("\n"):
@@ -113,7 +116,7 @@ def _export_styled_doc(cid: str, title: str, body: str, domain_tag: str, file_pr
         is_heading = cl.startswith(heading_prefixes)
         _style_run(
             p.add_run(cl.lstrip("# ")),
-            size=14.5 if is_heading else 12.5,
+            size=16 if is_heading else 14,
             color=RGBColor(11, 25, 44) if is_heading else RGBColor(30, 41, 59),
             bold=is_heading,
         )
@@ -127,8 +130,6 @@ def _export_styled_doc(cid: str, title: str, body: str, domain_tag: str, file_pr
         os.remove(out_path)
     del doc
     gc.collect()
-
-
 def build_zatca_qr_base64(seller: str, vat_num: str, total: float, vat_amount: float) -> str:
     ts = pendulum.now("Asia/Riyadh").to_iso8601_string()
     tags = (
@@ -229,16 +230,25 @@ def run_pro_capability(cid: str, task: str, category: str = "general") -> None:
     _export_styled_doc(cid, spec["title"], res, spec["domain"], spec["prefix"])
     BUS.publish(spec["event"], {"cid": cid})
 
+
 def _ar_pdf_text(text: str) -> str:
     import arabic_reshaper
     from bidi.algorithm import get_display
-    return get_display(arabic_reshaper.reshape(text))
+    return get_display(arabic_reshaper.reshape(text), base_dir="R")
 
 
 def _register_arabic_font() -> str:
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    for fp in ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"):
+    from multimodal.quality_engine import get_arabic_font_prop
+
+    get_arabic_font_prop()
+    for fp in (
+        "/tmp/NotoSansArabic-Bold.ttf",
+        "/tmp/Amiri-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ):
         if os.path.exists(fp):
             try:
                 pdfmetrics.registerFont(TTFont("ArabicFont", fp))

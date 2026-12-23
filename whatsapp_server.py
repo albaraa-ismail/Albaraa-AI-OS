@@ -418,7 +418,7 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
         return
 
     if any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية", "تدريب تعاوني", "بحث بديل", "40 ورقة", "40 صفحة", "مشروع تخرج")):
-        safe_run(_run_with_tip, lambda c, t: run_task(c, t, "admin" if is_admin else "user", user_tag), cid, clean)
+        safe_run(_run_with_tip, make_word, cid, clean)
         return
 
     task_routes = [

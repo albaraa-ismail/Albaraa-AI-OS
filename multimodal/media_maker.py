@@ -77,8 +77,10 @@ def _is_valid_logo_image(img: Image.Image, title: str, url: str, entity_name: st
         1 for c in corners if c[3] < 30 or (int(c[0]) > 235 and int(c[1]) > 235 and int(c[2]) > 235)
     )
     return clean_corners >= 3
+
+
 def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -> str | None:
-    """تجلب الشعار من مكتبة الشعارات المحفوظة في Supabase أولاً، ثم Wikimedia، ثم الويب."""
+    """تجلب الشعار من الأصول المحلية المعتمدة، ثم مكتبة Supabase، ثم الويب."""
     if not entity_name or not entity_name.strip():
         return None
     os.makedirs(save_dir, exist_ok=True)
@@ -86,6 +88,23 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
     output_path = os.path.join(save_dir, f"{safe_name}_v3.png")
     if os.path.exists(output_path):
         return output_path
+
+    norm_ent = _norm_ar(entity_name)
+
+    # 0. التحقق أولاً من الشعارات الرسمية المحفوظة محلياً في المستودع
+    local_assets = [
+        (("اكاديمية", "تعلم", "aol", "academy"), "assets/logos/IMG_0484.jpeg"),
+        (("تدريب", "تقني", "مهني", "اهلي", "tvtc"), "assets/logos/IMG_0486.jpeg"),
+    ]
+    for keys, local_file in local_assets:
+        if any(k in norm_ent for k in keys) and os.path.exists(local_file):
+            try:
+                img = Image.open(local_file)
+                img = _make_transparent_bg(img)
+                img.save(output_path, format="PNG")
+                return output_path
+            except Exception:
+                pass
 
     # 1. البحث الذكي في مكتبة الشعارات الدائمة (Supabase) مع دعم الفروع والمرادفات
     try:
@@ -96,7 +115,6 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
             "technical and vocational": "تدريب تقني",
             "academy of learning": "اكاديمية تعلم",
         }
-        norm_ent = _norm_ar(entity_name)
         for alias, target in aliases.items():
             if alias in norm_ent:
                 norm_ent += f" {target}"
@@ -127,22 +145,6 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
                 return output_path
     except Exception:
         pass
-
-    # 2. البديل الرسمي الموثوق: Wikimedia Commons
-    try:
-        from multimodal.quality_engine import fetch_wikimedia_logo
-
-        wm_bytes = fetch_wikimedia_logo(entity_name)
-        if wm_bytes:
-            img = Image.open(BytesIO(wm_bytes))
-            if img.mode != "RGBA":
-                img = _make_transparent_bg(img)
-            img.save(output_path, format="PNG")
-            return output_path
-    except Exception:
-        pass
-
-    # 3. البديل الأخير: البحث الخارجي السريع المفلتر
     ua = UserAgent()
     headers = {"User-Agent": ua.random}
     en_map = {
@@ -184,7 +186,8 @@ def fetch_dynamic_logo(entity_name: str, save_dir: str = "/tmp/albaraa_logos") -
             continue
 
     return None
-    
+
+
 def fetch_topic_illustration(topic: str, save_dir: str = "/tmp/albaraa_visuals") -> str | None:
     """تجلب صورة توضيحية تقنية حقيقية عالية الجودة تناسب موضوع الشريحة أو البحث."""
     if not topic or not topic.strip():
@@ -286,6 +289,7 @@ def make_sticker(cid: str, text_or_topic: str) -> None:
     draw.rounded_rectangle([20, 20, 492, 492], radius=60, outline=(255, 209, 102, 255), width=8)
     font = None
     for fp in (
+        "/tmp/NotoSansArabic-Bold.ttf",
         "/tmp/Amiri-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",

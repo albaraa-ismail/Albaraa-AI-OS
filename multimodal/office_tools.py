@@ -16,7 +16,6 @@ from core.config import PROJECT_FACTS, RENDER_URL, get_system_prompt_with_constr
 from core.core_ai import SESSION, ai_ask, ai_ask_json, ai_generate_image, sb, send_msg
 from core.event_bus import BUS
 from intelligence.memory_engine import get_albaraa_cv_dict, get_system_assets
-from multimodal.media_maker import fetch_dynamic_logo
 from multimodal.pro_capabilities import send_file
 from multimodal.quality_engine import build_unified_contract, get_arabic_font_prop
 
@@ -149,6 +148,7 @@ def _detect_font(msg: str) -> str:
 
 def _get_saved_local_or_db_logos(max_logos: int = 2) -> list[str]:
     """جلب الشعارات الرسمية بخلفية شفافة نظيفة من الأصول المحلية أو GitHub أو Supabase."""
+    from multimodal.media_maker import fetch_dynamic_logo
     found: list[str] = []
     # 1. المحاولة الأولى عبر محرك الشعارات الشفافة (أكاديمية التعلم ثم المؤسسة العامة للتدريب التقني والمهني)
     for entity in ("أكاديمية التعلم", "المؤسسة العامة للتدريب التقني والمهني"):
@@ -213,6 +213,7 @@ def _get_saved_local_or_db_logos(max_logos: int = 2) -> list[str]:
 
 def _extract_and_fetch_logos(msg: str, max_logos: int = 2) -> list[str]:
     """جلب الشعارات المعتمدة بحسب نوع المستند (أكاديمي/سيرة ذاتية للبراء مقابل تجاري)."""
+    from multimodal.media_maker import fetch_dynamic_logo
     low = (msg or "").lower()
     is_thesis = _is_academic_thesis(msg)
     is_personal_cv = any(k in low for k in ("سيرة", "سيره", "الذاتية", "الذاتيه", "cv")) or _is_albaraa_thesis(msg)

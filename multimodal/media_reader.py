@@ -36,7 +36,7 @@ def _extract_pdf_text(raw_bytes: bytes) -> str:
 
         parts: list[str] = []
         with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
-            for idx, page in enumerate(pdf.pages[:15], 1):
+            for idx, page in enumerate(pdf.pages[:25], 1):
                 txt = (page.extract_text() or "").strip()
                 tbl_lines = [
                     " | ".join(str(cell or "").strip() for cell in row)
@@ -58,9 +58,9 @@ def _extract_office_text(raw_bytes: bytes, mime_type: str) -> str:
 
             wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True)
             out: list[str] = []
-            for sheet in wb.sheetnames[:4]:
+            for sheet in wb.sheetnames[:5]:
                 out.append(f"=== ورقة: {sheet} ===")
-                for row in list(wb[sheet].iter_rows(values_only=True))[:60]:
+                for row in list(wb[sheet].iter_rows(values_only=True))[:100]:
                     if any(row):
                         out.append(" | ".join(str(v if v is not None else "") for v in row))
             return "\n".join(out).strip()
@@ -69,8 +69,8 @@ def _extract_office_text(raw_bytes: bytes, mime_type: str) -> str:
             from docx import Document
 
             doc = Document(io.BytesIO(raw_bytes))
-            paras = [p.text.strip() for p in doc.paragraphs if p.text.strip()][:80]
-            for tbl in doc.tables[:5]:
+            paras = [p.text.strip() for p in doc.paragraphs if p.text.strip()][:120]
+            for tbl in doc.tables[:10]:
                 for row in tbl.rows:
                     paras.append(" | ".join(c.text.strip() for c in row.cells))
             return "\n".join(paras).strip()
@@ -80,7 +80,7 @@ def _extract_office_text(raw_bytes: bytes, mime_type: str) -> str:
 
             prs = Presentation(io.BytesIO(raw_bytes))
             slides_txt: list[str] = []
-            for idx, slide in enumerate(prs.slides[:20], 1):
+            for idx, slide in enumerate(prs.slides[:25], 1):
                 lines = [sh.text.strip() for sh in slide.shapes if getattr(sh, "has_text_frame", False) and sh.text.strip()]
                 if lines:
                     slides_txt.append(f"--- شريحة {idx} ---\n" + "\n".join(lines))
@@ -90,7 +90,7 @@ def _extract_office_text(raw_bytes: bytes, mime_type: str) -> str:
     return ""
 
 
-def _summarize_extracted(raw_text: str, user_prompt: str, default_q: str, sys_role: str, limit: int = 8500) -> str:
+def _summarize_extracted(raw_text: str, user_prompt: str, default_q: str, sys_role: str, limit: int = 14000) -> str:
     safe_txt = mask_saudi_pii(raw_text[:limit])
     return ai_ask(f"{user_prompt or default_q}\n\nالمحتوى:\n{safe_txt}", sys_role, mode="arabic")
 
@@ -125,7 +125,7 @@ def read_media_from_url(file_url: str, mime_type: str = "image/jpeg", user_promp
                     user_prompt,
                     "لخص هذا المستند واستخرج كافة الأرقام والجداول والتوصيات بدقة:",
                     "أنت باحث ومحلل مستندات محترف.",
-                    limit=9000,
+                    limit=14000,
                 )
 
         prompt = user_prompt or "حلل محتوى هذه الصورة أو الوثيقة بدقة واستخرج جميع النصوص والأرقام والجداول باللغة العربية بدون مقدمات."
@@ -134,3 +134,4 @@ def read_media_from_url(file_url: str, mime_type: str = "image/jpeg", user_promp
     except Exception as exc:
         print(f"Media URL Read Err: {exc}", flush=True)
         return "⚠️ تعذر تحليل الملف أو الصورة حالياً."
+

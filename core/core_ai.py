@@ -38,8 +38,8 @@ def _build_url(*parts: str) -> str:
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; AlbaraaTechCopilot/3.0)"})
 
-FAST_TIMEOUT = 25
-DEEP_TIMEOUT = 65
+FAST_TIMEOUT = 35
+DEEP_TIMEOUT = 180
 DEEP_MODES = {"office", "reasoning", "coding", "agent_deep", "arabic"}
 
 # --- تحميل وتحديث المفاتيح الجديدة من متغيرات البيئة مباشرة ---
@@ -132,7 +132,6 @@ NO_BRANDING_RULE = (
     "2. في الأبحاث والتقارير، يُمنع تكرار اسم الباحث أو الجهة داخل الفقرات؛ يُذكر في الغلاف والمقدمة فقط، ويُستخدم أسلوب الغائب العلمي في بقية المتن.\n"
     "3. اكتب المحتوى مباشرة بأسلوب علمي رصين ومفصل دون مقدمات إنشائية أو عبارات افتراضية."
 )
-
 
 def _disk_cache_key(prompt: str, system: str, mode: str) -> str:
     raw = f"{mode}:{system}:{prompt}".encode("utf-8")
@@ -233,6 +232,8 @@ def sb(method: str, table: str, data: Any = None, q: str = "") -> Any:
     except Exception as exc:
         print(f"SB Err [{table}]: {exc}", flush=True)
     return fallback
+
+
 def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
     instances = get_green_instances()
     if not instances or not chat_id:
@@ -269,8 +270,6 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
             continue
 
     return None
-
-
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     return [{"role": "system", "content": full_sys}, {"role": "user", "content": prompt}]
@@ -338,7 +337,7 @@ def _ask_gemini(
     full_sys = f"{system}\n{NO_BRANDING_RULE}".strip() if system else NO_BRANDING_RULE
     payload: dict[str, Any] = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": temp, "maxOutputTokens": max(max_tokens, 8192)},
+        "generationConfig": {"temperature": temp, "maxOutputTokens": max(max_tokens, 16384)},
         "systemInstruction": {"parts": [{"text": full_sys}]},
     }
     gem_base = URLS.get("gemini") or _build_url("generativelanguage.", "googleapis.com", "/v1beta/models/")
@@ -365,6 +364,7 @@ def _ask_gemini(
         if status in (429, 503):
             time.sleep(0.8)
     return None, last_status
+
 
 def _ask_cohere(
     key: str,
@@ -396,7 +396,6 @@ def _ask_cohere(
     except (TypeError, AttributeError):
         pass
     return None, status
-
 
 def _ask_cloudflare(prompt: str, system: str, temp: float, timeout: int = FAST_TIMEOUT) -> Optional[str]:
     if not CF_ACCOUNTS:
@@ -491,7 +490,6 @@ def ai_ask(
         if cached:
             return _sanitize_output(cached, prompt)
 
-
     req_timeout = DEEP_TIMEOUT if mode in DEEP_MODES else FAST_TIMEOUT
     providers = MODE_ROUTING.get(mode, MODE_ROUTING["general"])
     for provider in providers:
@@ -523,7 +521,12 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
 
         for key in _rotated(GEM_KEYS):
             for model in GEMINI_FAST_MODELS:
-                data, status = _post(f"{gem_base}{model}:generateContent?key={key}", payload, tag=f"vision:{model}")
+                data, status = _post(
+                    f"{gem_base}{model}:generateContent?key={key}",
+                    payload,
+                    tag=f"vision:{model}",
+                    timeout=DEEP_TIMEOUT,
+                )
                 try:
                     candidates = (data or {}).get("candidates") or []
                     first_cand = next(iter(candidates), {})
@@ -536,6 +539,7 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
                     pass
                 if status in (429, 503):
                     time.sleep(1.0)
+
 
     # احتياطي تحليل الصور عبر Mistral Pixtral إذا انشغلت مفاتيح Gemini
     for m_key in _rotated(MISTRAL_KEYS):
@@ -605,6 +609,8 @@ def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict
         return json.loads(cleaned)
     except Exception:
         return {"raw_response": raw, "parse_error": True}
+
+
 def _get_search_keys() -> tuple[list[str], list[str]]:
     tavily = [
         k.strip()
@@ -642,7 +648,6 @@ def check_providers_health() -> dict[str, bool]:
         "supabase": bool(SB_URL and SB_KEY),
         "green_api": bool(get_green_instances()),
     }
-
 
 def _ping_single_key(item: tuple[str, int, str]) -> str:
     provider, idx, k = item

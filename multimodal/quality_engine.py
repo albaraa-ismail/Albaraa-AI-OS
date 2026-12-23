@@ -32,7 +32,7 @@ def get_arabic_font_prop() -> Any:
 
 
 def format_arabic_plot_text(text: str) -> str:
-    """يعالج النص العربي للرسوم البيانية بدقة عالية دون تداخل الحروف أو قلب النصوص الإنجليزية."""
+    """يعالج النص العربي للرسوم البيانية بدقة عالية دون مربعات أو تقطع."""
     s = str(text or "").strip()
     if not s or not re.search(r"[\u0600-\u06FF]", s):
         return s
@@ -48,6 +48,14 @@ def format_arabic_plot_text(text: str) -> str:
             }
         )
         reshaped = reshaper.reshape(s)
+        lig_map = {
+            "\uFEF5": "\uFEDF\uFE81", "\uFEF6": "\uFEE0\uFE82",
+            "\uFEF7": "\uFEDF\uFE83", "\uFEF8": "\uFEE0\uFE84",
+            "\uFEF9": "\uFEDF\uFE87", "\uFEFA": "\uFEE0\uFE88",
+            "\uFEFB": "\uFEDF\uFE8D", "\uFEFC": "\uFEE0\uFE8E",
+        }
+        for k, v in lig_map.items():
+            reshaped = reshaped.replace(k, v)
         return get_display(reshaped)
     except Exception:
         return s

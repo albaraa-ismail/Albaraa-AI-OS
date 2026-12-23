@@ -1314,6 +1314,7 @@ def make_word(cid: str, msg: str) -> None:
         try:
             contract = build_unified_contract() or contract
         except Exception:
+            contract = contract or {}
 
 
         contract_prompt_block = contract.get("prompt_block", "")

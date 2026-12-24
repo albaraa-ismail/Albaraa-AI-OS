@@ -283,6 +283,16 @@ class ChiefOrchestrator:
                     log_kpi(session["role"], "orchestrator:live_dashboard", elapsed, "dashboard")
                     MONITOR.record_end("chief_orchestrator", elapsed, success=True)
                     return "✅ تم إنشاء لوحة التحكم التفاعلية الحية وإرسال رابطها."
+                
+                    if any(k in low_norm for k in ("عرض المناقشة", "مناقشة 3d", "عرض سينمائي", "عرض 3d", "حقيبة المناقشة")):
+                    from intelligence.presentation_agent import deliver_defense_package
+                    deliver_defense_package(cid)
+                    elapsed = time.time() - t0
+                    save_last_output(cid, "pptx", raw_norm, "العرض التقديمي السينمائي 3D للمناقشة")
+                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم توليد وإرسال العرض التقديمي السينمائي 3D للمناقشة (30 دقيقة).")
+                    log_kpi(session["role"], "orchestrator:defense_3d_deck", elapsed, "pptx")
+                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
+                    return "🎬 تم توليد العرض التقديمي السينمائي 3D للمناقشة وإرساله بنجاح."
 
                 if any(k in low_norm for k in ("عرض تقديمي", "عرض بوربوينت", "بوربوينت", "pptx", "شرائح عرض")):
                     make_pptx(cid, full_task)

@@ -1221,7 +1221,7 @@ def make_word(cid: str, msg: str) -> None:
         full_plan: list[tuple[str, bool, str]] = []
 
         if is_albaraa:
-        full_plan.extend([
+          full_plan.extend([
                 (
                     "الإهداء والسيرة الذاتية",
                     True,

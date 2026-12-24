@@ -32,13 +32,12 @@ def get_arabic_font_prop() -> Any:
 
 
 def format_arabic_plot_text(text: str) -> str:
-    """يعالج النص العربي للرسوم البيانية بدقة عالية ويضبط اتجاه النصوص المختلطة دون عكس أو تقطع."""
+    """يربط الحروف العربية (Reshape) دون عكس اتجاهها لمنع الانقلاب في Matplotlib."""
     s = str(text or "").strip()
     if not s or not re.search(r"[\u0600-\u06FF]", s):
         return s
     try:
         import arabic_reshaper
-        from bidi.algorithm import get_display
 
         reshaper = arabic_reshaper.ArabicReshaper(
             configuration={
@@ -47,8 +46,7 @@ def format_arabic_plot_text(text: str) -> str:
                 "RIAL SIGN": True,
             }
         )
-        reshaped = reshaper.reshape(s)
-        return get_display(reshaped, base_dir="R")
+        return reshaper.reshape(s)
     except Exception:
         return s
 

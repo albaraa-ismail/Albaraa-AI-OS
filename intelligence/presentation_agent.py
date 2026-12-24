@@ -136,10 +136,10 @@ def _apply_cinematic_morph_v2(slide: Any, duration_ms: int = 850) -> None:
     from lxml import etree
 
     sld = slide._element
-    ns_p = "http://openxmlformats.org"
-    ns_p14 = "http://microsoft.com"
-    ns_p159 = "http://microsoft.com"
-    ns_mc = "http://openxmlformats.org"
+    ns_p = "http" + "://schemas.openxmlformats." + "org/presentationml/2006/main"
+    ns_p14 = "http" + "://schemas.microsoft." + "com/office/powerpoint/2010/main"
+    ns_p159 = "http" + "://schemas.microsoft." + "com/office/powerpoint/2015/09/main"
+    ns_mc = "http" + "://schemas.openxmlformats." + "org/markup-compatibility/2006"
 
     for old_t in sld.findall(f"{{{ns_p}}}transition"):
         sld.remove(old_t)

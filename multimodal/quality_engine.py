@@ -32,7 +32,7 @@ def get_arabic_font_prop() -> Any:
 
 
 def format_arabic_plot_text(text: str) -> str:
-    """يعالج النص العربي للرسوم البيانية بدقة عالية دون مربعات أو تقطع."""
+    """يعالج النص العربي للرسوم البيانية بدقة عالية ويضبط اتجاه النصوص المختلطة دون عكس أو تقطع."""
     s = str(text or "").strip()
     if not s or not re.search(r"[\u0600-\u06FF]", s):
         return s
@@ -48,8 +48,7 @@ def format_arabic_plot_text(text: str) -> str:
             }
         )
         reshaped = reshaper.reshape(s)
-        
-        return get_display(reshaped)
+        return get_display(reshaped, base_dir="R")
     except Exception:
         return s
 
@@ -102,6 +101,8 @@ def build_unified_contract(title: str = "", msg: str = "") -> dict[str, Any]:
         "metrics": metrics,
         "prompt_block": "\n".join(lines),
     }
+
+
 def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
     """يرسم مخطط البنية المعمارية ثلاثي الأبعاد للطبقات الست لمنظومة Albaraa-AI-OS."""
     import matplotlib
@@ -142,7 +143,6 @@ def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
             ha="center",
             va="center",
         )
-
         layers = [
             (
                 "01",
@@ -279,9 +279,9 @@ def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
 
             y_top -= 1.12
 
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=180, bbox_inches="tight", facecolor="#F8FAFC")
-        return out_path if os.path.exists(out_path) else ""
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        fig.savefig(out_path, dpi=180, bbox_inches="tight", facecolor="#F8FAFC")
+        return out_path if os.path.exists(out_path) and os.path.getsize(out_path) > 1000 else ""
     except Exception:
         return ""
     finally:

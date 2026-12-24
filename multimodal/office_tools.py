@@ -172,7 +172,6 @@ def _get_saved_local_or_db_logos(max_logos: int = 2) -> list[str]:
                     return found
         except Exception:
             pass
-)
     try:
         os.makedirs("assets/logos", exist_ok=True)
         for asset in get_system_assets().values():

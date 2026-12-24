@@ -4,6 +4,7 @@ import threading
 import time
 from typing import Any, Optional
 
+from core.config import PROJECT_FACTS
 from core.core_ai import sb
 
 
@@ -78,6 +79,41 @@ class ForensicAuditLedger:
                 if i > 0 and curr["prev_hash"] != self._chain[i - 1]["hash"]:
                     return {"valid": False, "corrupted_at_index": curr["index"]}
             return {"valid": True, "blocks_checked": len(self._chain), "latest_hash": self._prev_hash}
+
+    def certify_research_compliance(
+        self,
+        document_title: str,
+        quality_score: float,
+        page_count_estimate: int,
+        pdpl_compliant: bool = True,
+        key_rotation_active: bool = True,
+    ) -> dict[str, Any]:
+        """إصدار شهادة مطابقة رقمية غير قابلة للتعديل قبل السماح ببناء العرض التقديمي 3D."""
+        approved = (
+            quality_score >= 100.0
+            and page_count_estimate >= 40
+            and pdpl_compliant
+            and key_rotation_active
+        )
+        payload = {
+            "system": PROJECT_FACTS["system_name"],
+            "trainee": PROJECT_FACTS["researcher_name"],
+            "institution": PROJECT_FACTS["institution"],
+            "submission_date": PROJECT_FACTS["submission_date_hijri"],
+            "document_title": document_title,
+            "quality_score": quality_score,
+            "page_count_estimate": page_count_estimate,
+            "pdpl_compliant": pdpl_compliant,
+            "key_rotation_active": key_rotation_active,
+            "certified_for_presentation": approved,
+        }
+        entry = self.append(actor="quality_and_governance_gate", action="RESEARCH_CERTIFICATION", details=payload)
+        return {
+            "approved": approved,
+            "certificate_hash": entry["hash"],
+            "block_index": entry["index"],
+            "payload": payload,
+        }
 
 
 AUDIT_LEDGER = ForensicAuditLedger()

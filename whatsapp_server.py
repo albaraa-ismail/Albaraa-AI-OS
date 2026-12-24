@@ -1,5 +1,6 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import html as _html
 import io
 import json
 import os
@@ -30,6 +31,31 @@ TW_CDN = _cdn("cdn.", "tailwindcss.com")
 CH_CDN = _cdn("cdn.", "jsdelivr.net", "/npm/chart.js")
 GF_CDN = _cdn("fonts.", "googleapis.com", "/css2?family=Cairo:wght@400;600;700&display=swap")
 
+def _send_wa_file(cid: str, file_path: str, file_name: str, caption: str = "", mime_type: str = "image/png") -> bool:
+    """يرسل أي ملف أو صورة عبر Green API بأمان كامل مع فحص وجود الملف والاستجابة."""
+    import requests
+
+    if not file_path or not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+        return False
+
+    gid = os.environ.get("GREEN_ID_INSTANCE") or os.environ.get("GREEN_API_ID") or os.environ.get("GREEN_ID", "")
+    gtok = os.environ.get("GREEN_API_TOKEN") or os.environ.get("GREEN_TOKEN", "")
+    gurl = (os.environ.get("GREEN_API_URL") or os.environ.get("GREEN_BASE") or "https://green-api.com").rstrip("/")
+    url = f"{gurl}/sendFileByUpload/{gtok}" if "waInstance" in gurl else f"{gurl}/waInstance{gid}/sendFileByUpload/{gtok}"
+    target = cid if "@" in cid else f"{cid}@c.us"
+
+    try:
+        with open(file_path, "rb") as f:
+            resp = requests.post(
+                url,
+                data={"chatId": target, "fileName": file_name, "caption": caption[:1024]},
+                files={"file": (file_name, f, mime_type)},
+                timeout=35,
+            )
+        return resp.status_code in (200, 201)
+    except Exception:
+        return False
+
 def _ensure_scheduler() -> None:
     global _SCHEDULER_STARTED
     if not _SCHEDULER_STARTED:
@@ -57,7 +83,6 @@ def _mark_seen(mid: str) -> bool:
         SEEN.clear()
     SEEN.add(mid)
     return False
-
 
 def _enrich_for_tech_or_web(cid: str, task: str) -> str:
     """يغذي طلبات المواقع والبرامج والقدرات المتقدمة بأحدث المعلومات الهندسية والتقنية قبل البناء."""
@@ -123,7 +148,6 @@ def _extract_chart_metrics(rows: list[list[Any]]) -> tuple[list[str], list[float
     return labels, values, avg_val, max_val
 
 @app.route("/board/<int:bid>", methods=["GET", "POST"])
-
 def live_board(bid: int):
     record = _get_record(bid)
     if not record or not record.get("lesson_learned"):
@@ -144,10 +168,11 @@ def live_board(bid: int):
         sb("PATCH", "self_learning_logs", {"lesson_learned": json.dumps(board, ensure_ascii=False)}, q=f"?id=eq.{bid}")
 
     labels, values, avg_val, max_val = _extract_chart_metrics(rows)
-    title = board.get("title", "لوحة القيادة الحية")
+    esc = lambda v: _html.escape(str(v or ""), quote=True)
+    title = esc(board.get("title", "لوحة القيادة الحية"))
 
     add_inputs = "".join(
-        f"<div class='flex-1 min-w-[140px]'><label class='text-xs text-slate-400 block mb-1'>{c}</label>"
+        f"<div class='flex-1 min-w-[140px]'><label class='text-xs text-slate-400 block mb-1'>{esc(c)}</label>"
         f"<input name='c{i}' class='w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white' required></div>"
         for i, c in enumerate(cols)
     )
@@ -155,7 +180,7 @@ def live_board(bid: int):
         f"<tr class='border-b border-slate-800 hover:bg-slate-800/40'><form method='POST'>"
         f"<input type='hidden' name='idx' value='{r_i}'>"
         + "".join(
-            f"<td class='p-2'><input name='e{c_i}' value='{r[c_i] if c_i < len(r) else ''}' "
+            f"<td class='p-2'><input name='e{c_i}' value='{esc(r[c_i]) if c_i < len(r) else ''}' "
             f"class='w-full bg-slate-900/70 border border-slate-700/70 rounded px-2 py-1 text-sm text-slate-100'></td>"
             for c_i in range(len(cols))
         )
@@ -163,8 +188,8 @@ def live_board(bid: int):
         "<button name='action' value='del' class='bg-rose-600 hover:bg-rose-500 px-2.5 py-1 rounded text-xs'>🗑</button></td></form></tr>"
         for r_i, r in enumerate(rows)
     )
-    headers_html = "".join(f"<th class='p-3 border-b border-slate-800'>{c}</th>" for c in cols)
-    reply_banner = f"<div class='mt-3 p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-sm text-sky-300'>{ai_reply}</div>" if ai_reply else ""
+    headers_html = "".join(f"<th class='p-3 border-b border-slate-800'>{esc(c)}</th>" for c in cols)
+    reply_banner = f"<div class='mt-3 p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-sm text-sky-300'>{esc(ai_reply)}</div>" if ai_reply else ""
 
     return f"""<!DOCTYPE html><html dir='rtl' lang='ar'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>
     <title>{title}</title><script src='{TW_CDN}'></script><script src='{CH_CDN}'></script><link href='{GF_CDN}' rel='stylesheet'>
@@ -334,6 +359,7 @@ def _is_ahmed(sender: str) -> bool:
 def _is_in_allowed_group(cid: str) -> bool:
     return bool(TARGET_GROUP and cid and cid.strip() == TARGET_GROUP.strip())
 
+
 def _is_authorized(cid: str, sender: str) -> bool:
     if not cid:
         return False
@@ -345,12 +371,15 @@ def _is_authorized(cid: str, sender: str) -> bool:
         return _is_owner(cid, sender)
     return False
 
+
 def _run_with_tip(fn, cid: str, task: str) -> None:
     fn(cid, task)
     send_msg(cid, "💡 *لتعديل هذا المخرج وإعادة إنتاجه فوراً وفق ملاحظتك، أرسل:*\n`تعديل: [اكتب التعديل المطلوب هنا]`")
 
+
 def _handle_admin_commands(cid: str, clean: str) -> bool:
     from core.auto_scheduler import approve_and_deploy_upgrade, get_proposal_code, propose_safe_upgrade, rollback_upgrade
+
     norm = clean.strip("() ")
     if norm in ("فحص المفاتيح", "المفاتيح", "الرصيد"):
         send_msg(cid, "🔍 جاري فحص جميع المفاتيح والأرصدة المسجلة في النظام...")
@@ -377,6 +406,7 @@ def _handle_admin_commands(cid: str, clean: str) -> bool:
                 handler(int(pid_str))
             return True
     return False
+
 
 def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from_voice: bool = False) -> None:
     from multimodal.media_maker import make_voice_note
@@ -413,10 +443,11 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
     low_clean = clean.lower()
     if low_clean == "فحص_الرسم":
         from multimodal.quality_engine import render_architecture_diagram
-        p = render_architecture_diagram("/tmp/test_arch.png")
-        send_wa_file(cid, p, "test_arch.png", "فحص الخط العربي")
-        return
 
+        p = render_architecture_diagram("/tmp/test_arch.png")
+        if not p or not _send_wa_file(cid, p, "test_arch.png", "✅ فحص الخط العربي والرسوم البيانية"):
+            send_msg(cid, "⚠️ تعذر توليد أو إرسال صورة فحص الخط العربي، تأكد من وجود ملف الخط ومكتبات التشكيل.")
+        return
 
     explicit_doc = any(low_clean.startswith(p) for p in ("صمم", "انشئ", "أنشئ", "سوي", "اعمل", "اكتب تقرير", "ملف وورد", "تقرير وورد", "لوحة", "عرض"))
     if from_voice and not explicit_doc:
@@ -426,7 +457,6 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
     if any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية", "تدريب تعاوني", "بحث بديل", "40 ورقة", "40 صفحة", "مشروع تخرج")):
         safe_run(_run_with_tip, make_word, cid, clean)
         return
-
     task_routes = [
         (("ارسم", "صورة ل", "صوره ل", "ارسم شعار", "صمم شعار", "تصميم بصري"), lambda t: safe_run(_send_generated_image, cid, t)),
         (("لوحة حية", "لوحة تحكم", "قياس الإنتاجية", "قياس الانتاجية", "لوحة باور بي", "باور بي اي حية", "live power bi"), lambda t: safe_run(make_live_powerbi, cid, t)),
@@ -449,23 +479,23 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
 
 
 def _send_generated_image(cid: str, task: str) -> None:
-    import requests
     send_msg(cid, "🎨 جاري رسم وتصميم الصورة بأعلى دقة...")
     img_bytes = ai_generate_image(task)
     if not img_bytes:
         send_msg(cid, "⚠️ تعذر توليد الصورة حالياً، يرجى المحاولة بوصف مختلف.")
         return
-    gid = os.environ.get("GREEN_ID_INSTANCE") or os.environ.get("GREEN_API_ID") or os.environ.get("GREEN_ID", "")
-    gtok = os.environ.get("GREEN_API_TOKEN") or os.environ.get("GREEN_TOKEN", "")
-    gurl = (os.environ.get("GREEN_API_URL") or os.environ.get("GREEN_BASE") or "https://green-api.com").rstrip("/")
-    url = f"{gurl}/sendFileByUpload/{gtok}" if "waInstance" in gurl else f"{gurl}/waInstance{gid}/sendFileByUpload/{gtok}"
-    target = cid if "@" in cid else f"{cid}@c.us"
-    requests.post(
-        url,
-        data={"chatId": target, "fileName": "design.png", "caption": f"🎨 تم التصميم: {task[:80]}"},
-        files={"file": ("design.png", img_bytes, "image/png")},
-        timeout=30,
-    )
+    tmp_img = f"/tmp/design_{int(time.time())}.png"
+    try:
+        with open(tmp_img, "wb") as f:
+            f.write(img_bytes)
+        if not _send_wa_file(cid, tmp_img, "design.png", f"🎨 تم التصميم: {task[:80]}"):
+            send_msg(cid, "⚠️ تم توليد الصورة لكن تعذر إرسالها عبر واتساب، حاول مرة أخرى.")
+    finally:
+        if os.path.exists(tmp_img):
+            try:
+                os.remove(tmp_img)
+            except OSError:
+                pass
 
 
 def _build_live_site(cid: str, task: str) -> None:
@@ -494,6 +524,7 @@ def _build_live_site(cid: str, task: str) -> None:
 
 def _push_to_github(cid: str, task: str) -> None:
     import requests
+
     if not GITHUB_TOKEN:
         send_msg(cid, "⚠️ للرفع التلقائي على GitHub، أضف متغير `GITHUB_TOKEN` في إعدادات Render أولا، أو اطلب الكود وسأجهزه لك مباشرة.")
         return
@@ -512,6 +543,7 @@ def _push_to_github(cid: str, task: str) -> None:
     requests.put(f"{GITHUB_API}/repos/{full_name}/contents/index.html", headers=headers, json={"message": "Initial commit", "content": b64_code}, timeout=15)
     send_msg(cid, f"✅ *تم إنشاء المستودع ورفع المشروع على GitHub بنجاح:*\n{html_url}")
 
+
 BOT_PREFIXES = (
     "🔍", "⚙️", "🛡️", "📑", "🌐", "🚀", "💻", "⚠", "✅", "🤖", "📊", "📄", "📽️", "🎨",
     "👥", "💡", "🧠", "🎙", "📚", "🔄", "📌", "📦", "🛍️", "🏗️", "⚖️", "🧾", "🔬", "❌", "↩️", "👁️",
@@ -524,6 +556,7 @@ PROJECT_REQ_TRIGGERS = ("متطلبات", "مشروع", "نفذ", "جهز", "ا�
 
 def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin: bool = False) -> None:
     from multimodal.media_reader import read_media_from_url, transcribe_voice_note
+
     file_data = mdata.get("fileMessageData", {})
     dl_url = file_data.get("downloadUrl", "")
     if not dl_url:
@@ -547,15 +580,25 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
     if mime.startswith("image/") and low_cap.startswith(("احفظ شعار", "حفظ شعار")):
         import glob
         import requests as _req
+
         logo_name = caption.split("شعار", 1)[-1].strip() or "شعار_رسمي"
-        img_raw = _req.get(dl_url, timeout=15).content
-        b64_img = base64.b64encode(img_raw).decode("utf-8")
+        resp_dl = _req.get(dl_url, timeout=15)
+        if resp_dl.status_code != 200 or not resp_dl.content:
+            send_msg(cid, "⚠️ تعذر تحميل صورة الشعار، يرجى إعادة الإرسال.")
+            return
+        b64_img = base64.b64encode(resp_dl.content).decode("utf-8")
         safe_logo = f"logo_{int(time.time())}.png"
         sb("POST", "self_learning_logs", {"task_type": "saved_logo", "user_role": f"logo:{logo_name}", "lesson_learned": f"data:image/png;base64,{b64_img}", "is_active": True})
         gh_status = "⚠️ (مؤقت - أضف GITHUB_TOKEN للحفظ الدائم)"
         if GITHUB_TOKEN:
             import requests as _gh
-            resp = _gh.put(f"{GITHUB_API}/repos/albaraa-ismail/Albaraa-AI-OS/contents/assets/logos/{safe_logo}", headers={"Authorization": f"Bearer {GITHUB_TOKEN}"}, json={"message": f"Add logo {logo_name}", "content": b64_img}, timeout=15)
+
+            resp = _gh.put(
+                f"{GITHUB_API}/repos/albaraa-ismail/Albaraa-AI-OS/contents/assets/logos/{safe_logo}",
+                headers={"Authorization": f"Bearer {GITHUB_TOKEN}"},
+                json={"message": f"Add logo {logo_name}", "content": b64_img},
+                timeout=15,
+            )
             gh_status = "✅ (محفوظ للأبد في GitHub)" if resp.status_code in (200, 201) else f"❌ (خطأ GitHub: {resp.status_code})"
         for old_f in glob.glob("/tmp/albaraa_logos/*.png"):
             try:
@@ -564,8 +607,11 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
                 pass
         send_msg(cid, f"✅ تم حفظ الشعار باسم: *{logo_name}* {gh_status}")
         return
-    send_msg(cid, "👁 جاري قراءة وتحليل المرفق بدقة واستخراج كافة المتطلبات...")
+    send_msg(cid, "👁️ جاري قراءة وتحليل المرفق بدقة واستخراج كافة المتطلبات...")
     analysis = read_media_from_url(dl_url, mime, caption)
+    if not analysis or not str(analysis).strip():
+        send_msg(cid, "⚠️ تعذر استخراج محتوى واضح من المرفق، يرجى التأكد من جودة الملف وإعادة الإرسال.")
+        return
 
     if caption and (any(k in low_cap for k in PROJECT_REQ_TRIGGERS) or any(k in low_cap for k in EXPORT_KEYWORDS)):
         full_brief = (

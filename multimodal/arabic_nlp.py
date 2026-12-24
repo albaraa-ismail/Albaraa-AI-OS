@@ -1,4 +1,5 @@
 import re
+from core.config import FORBIDDEN_TYPOS_AND_CLICHES
 
 DIALECT_MAP: dict[str, str] = {
     "ابغاء": "أريد",
@@ -31,6 +32,23 @@ _ROBOTIC_OPENERS_RE = re.compile(
     re.IGNORECASE,
 )
 
+# تعبير نمطي لاكتشاف وحذف أي أحرف دخيلة (مثل الأحرف العبرية أو الصينية) خارج العربية والإنجليزية والرموز القياسية
+_FOREIGN_SCRIPT_RE = re.compile(
+    r"[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFa-zA-Z0-9\s\.,،؛:؟!؟\(\)\[\]\{\}\-\—\–\_/\\@#\$%\^&\*\+=\<\>\|\'\"«»•✓✗✅⚠️❌\n\r\t]"
+)
+
+# استبدال العبارات الإنشائية الآلية بصياغة متدرب أكاديمي رصينة وطبيعية
+_AI_CLICHE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"في ظل التطور المتسارع\s*(?:الذي يشهده العالم|للتقنية)?"), "مع توسع الاعتماد على الأنظمة الرقمية"),
+    (re.compile(r"تتجلى الأهمية البالغة"), "تظهر أهمية هذه الدراسة"),
+    (re.compile(r"يمثل حجر الزاوية"), "يُعد عنصراً أساسياً"),
+    (re.compile(r"قفزة نوعية غير مسبوقة"), "تحسناً عملياً ملموساً"),
+    (re.compile(r"بلا أدنى شك"), "وفقاً لنتائج القياس"),
+    (re.compile(r"تجدر الإشارة إلى أن"), "ويُلاحظ أن"),
+    (re.compile(r"وفي الختام،?\s*يمكن القول بأن"), "وخلاصةً لما سبق،"),
+    (re.compile(r"علاوة على ذلك،?"), "إضافةً إلى ذلك،"),
+]
+
 
 def normalize_arabic_dialect(text: str) -> str:
     """تطبيع اللهجة السعودية/العامية لتعزيز دقة الفهم مع الحفاظ على علامات الترقيم."""
@@ -40,9 +58,29 @@ def normalize_arabic_dialect(text: str) -> str:
     return _DIALECT_RE.sub(lambda m: DIALECT_MAP[m.group(0)], cleaned)
 
 
-def polish_human_style(text: str) -> str:
-    """تحسين الصياغة البشرية وإزالة العبارات الآلية المكررة والحشو."""
+def sanitize_foreign_scripts(text: str) -> str:
+    """تنظيف النص من أي أحرف غير عربية أو إنجليزية تسللت أثناء التوليد."""
     if not text:
         return text
+    out = text
+    for bad_word, fixed_word in FORBIDDEN_TYPOS_AND_CLICHES.items():
+        if bad_word in out:
+            out = out.replace(bad_word, fixed_word)
+    out = _FOREIGN_SCRIPT_RE.sub("", out)
+    return out
+
+
+def polish_human_style(text: str, academic_trainee_tone: bool = True) -> str:
+    """تحسين الصياغة البشرية وإزالة العبارات الآلية المكررة وتحويلها لأسلوب متدرب أكاديمي."""
+    if not text:
+        return text
+
     out = _ROBOTIC_OPENERS_RE.sub("", text.strip()).strip()
-    return re.sub(r"\n{3,}", "\n\n", out)
+    out = sanitize_foreign_scripts(out)
+
+    if academic_trainee_tone:
+        for pattern, replacement in _AI_CLICHE_PATTERNS:
+            out = pattern.sub(replacement, out)
+
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()

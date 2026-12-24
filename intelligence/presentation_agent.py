@@ -511,5 +511,98 @@ def build_cinematic_3d_defense_deck(out_path: str = "") -> str:
         "الدقيقة 10:30 - 13:30 | العرض الحي (3 دقائق)",
         "الآن سأجري أمامكم تجربة حية لمدة 3 دقائق؛ سأرسل طلباً للنظام وسنراقب معاً سرعة الاستجابة، تدوير المفاتيح، وجودة المخرج النهائي.",
     )
+    # =================================================================
+    # الشريحة 11: التوصيات والرؤية المستقبلية (رؤية 2030)
+    # =================================================================
+    s11 = prs.slides.add_slide(blank)
+    add_header(s11, "10", "التوصيات وآفاق التطوير المستقبلية", "مقترحات عملية لتعميم المنظومة في التدريب التقني وسوق العمل السعودي", "الزمن: 01:30 د")
+
+    recs = [
+        ("1. تطوير المناهج التطبيقية", "إدراج هندسة المنظومات متعددة الوكلاء (MAS) ضمن التطبيقات العملية لدبلوم الذكاء الاصطناعي."),
+        ("2. التحول لمنصة خدمات سحابية (SaaS)", "توفير المنظومة لرواد الأعمال والجهات المؤسسية لأتمتة الدراسات والتقارير وفق معايير PDPL."),
+        ("3. التكامل الروبوتي والميداني", "توسيع جسر الروبوتية (robotics_bridge.py) للتحكم في الأنظمة المادية الذكية مستقبلاً."),
+    ]
+    ry = 1.75
+    for r_h, r_b in recs:
+        add_3d_panel(s11, 0.85, ry, 11.6, 1.55, border=GOLD)
+        add_txt(s11, r_h, 1.15, ry + 0.18, 11.0, 0.5, size=19, bold=True, color=GOLD)
+        add_txt(s11, r_b, 1.15, ry + 0.75, 11.0, 0.65, size=15, bold=False, color=WHITE)
+        ry += 1.80
+    _set_speaker_notes(
+        s11,
+        "الدقيقة 13:30 - 15:00 | التوصيات والختام",
+        "ختاماً، أوصي بتعزيز تطبيقات الوكلاء المتعددين في برامج التدريب التقني، وتوسيع هذه المنظومة لخدمة قطاع الأعمال بما يواكب مستهدفات رؤية المملكة 2030.",
+    )
+
+    # =================================================================
+    # الشريحة 12: ختام العرض وبدء حوار اللجنة (15 دقيقة)
+    # =================================================================
+    s12 = prs.slides.add_slide(blank)
+    style_bg(s12)
+    _apply_cinematic_morph_v2(s12)
+
+    add_3d_panel(s12, 1.2, 1.4, 10.93, 4.7, border=GOLD)
+    add_txt(
+        s12,
+        "شكراً لحسن استماعكم وتوجيهاتكم السديدة",
+        1.5, 1.9, 10.3, 1.0, size=32, bold=True, color=GOLD, align=PP_ALIGN.CENTER,
+    )
+    add_txt(
+        s12,
+        f"المتدرب: {PROJECT_FACTS['researcher_name']}   |   {PROJECT_FACTS['degree']}\n{PROJECT_FACTS['institution']} — {PROJECT_FACTS['supervising_authority']}",
+        1.5, 3.1, 10.3, 1.2, size=18, bold=True, color=WHITE, align=PP_ALIGN.CENTER,
+    )
+    add_txt(
+        s12,
+        "يسعدني الآن استقبال أسئلتكم وملاحظاتكم (15 دقيقة مخصصة للمناقشة)",
+        1.5, 4.65, 10.3, 0.7, size=18, bold=True, color=EMERALD, align=PP_ALIGN.CENTER,
+    )
+    _set_speaker_notes(
+        s12,
+        "الدقيقة 15:00 - 30:00 | فتح باب المناقشة",
+        "أشكركم جزيل الشكر على وقتكم واهتمامكم، وأتشرف الآن بالإجابة على كافة أسئلتكم وملاحظاتكم حول البحث والمنظومة.",
+    )
+
+    final_pptx = out_path or f"/tmp/Albaraa_AI_OS_Defense_3D_{uuid.uuid4().hex[:6]}.pptx"
+    os.makedirs(os.path.dirname(final_pptx), exist_ok=True)
+    prs.save(final_pptx)
+
+    for tf in temp_files:
+        try:
+            if tf and os.path.exists(tf):
+                os.remove(tf)
+        except OSError:
+            pass
+
+    return final_pptx
+
+def deliver_defense_package(cid: str, research_text: str = "", docx_path: str = "") -> None:
+    """الخدمة الموحدة: تعتمد البحث 100%، تولّد العرض السينمائي 3D، وترسلهما فوراً للمستخدم."""
+    cert_res = None
+    if research_text:
+        cert_res = certify_and_patch_docx(research_text, docx_path=docx_path)
+
+    pptx_path = build_cinematic_3d_defense_deck()
+    if pptx_path and os.path.exists(pptx_path):
+        send_file(
+            cid,
+            pptx_path,
+            "Albaraa_AI_OS_Defense_3D.pptx",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "🎬 العرض التقديمي السينمائي 3D للمناقشة (30 دقيقة شاملة التجربة الحية والمناقشة)",
+        )
+        try:
+            os.remove(pptx_path)
+        except OSError:
+            pass
+
+    if cert_res:
+        score = cert_res["validation"]["quality_score"]
+        pages = cert_res["validation"]["estimated_pages"]
+        h_code = cert_res["certification"]["certificate_hash"][:16]
+        send_msg(
+            cid,
+            f"✅ تم اعتماد البحث بنسبة مطابقة ({score}%) وتقدير ({pages} صفحة A4) ببصمة التدقيق [{h_code}]، وتجهيز العرض التقديمي 3D بنجاح.",
+        )
 
 

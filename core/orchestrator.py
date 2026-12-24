@@ -284,7 +284,7 @@ class ChiefOrchestrator:
                     MONITOR.record_end("chief_orchestrator", elapsed, success=True)
                     return "✅ تم إنشاء لوحة التحكم التفاعلية الحية وإرسال رابطها."
                 
-                    if any(k in low_norm for k in ("عرض المناقشة", "مناقشة 3d", "عرض سينمائي", "عرض 3d", "حقيبة المناقشة")):
+                if any(k in low_norm for k in ("عرض المناقشة", "مناقشة 3d", "عرض سينمائي", "عرض 3d", "حقيبة المناقشة")):
                     from intelligence.presentation_agent import deliver_defense_package
                     deliver_defense_package(cid)
                     elapsed = time.time() - t0

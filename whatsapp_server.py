@@ -414,8 +414,9 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
     if low_clean == "فحص_الرسم":
         from multimodal.quality_engine import render_architecture_diagram
         p = render_architecture_diagram("/tmp/test_arch.png")
-        send_file(cid, p, "فحص الخط العربي")
+        send_wa_file(cid, p, "test_arch.png", "فحص الخط العربي")
         return
+
 
     explicit_doc = any(low_clean.startswith(p) for p in ("صمم", "انشئ", "أنشئ", "سوي", "اعمل", "اكتب تقرير", "ملف وورد", "تقرير وورد", "لوحة", "عرض"))
     if from_voice and not explicit_doc:

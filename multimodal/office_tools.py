@@ -997,7 +997,7 @@ def _build_word_doc(
                 tbl_d.style = "Table Grid"
                 tbl_d.alignment = WD_TABLE_ALIGNMENT.CENTER
                 tbl_d._tblPr.append(OxmlElement("w:bidiVisual"))
-                                for ri, row_vals in enumerate(table_rows):
+                for ri, row_vals in enumerate(table_rows):
                     tr_pr = tbl_d.rows[ri]._tr.get_or_add_trPr()
                     tr_pr.append(OxmlElement("w:cantSplit"))
                     if ri == 0:

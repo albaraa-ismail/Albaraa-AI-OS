@@ -343,4 +343,173 @@ def build_cinematic_3d_defense_deck(out_path: str = "") -> str:
         "الدقيقة 02:00 - 03:00 | المشكلة",
         "رصدتُ خلال التدريب التعاوني أن إنجاز تقرير بحثي متكامل بالطرق التقليدية يستغرق 180 دقيقة بجهد يدوي 100%، مع نسبة أخطاء هيكلية ومرجعية مرتفعة.",
     )
+    # =================================================================
+    # الشريحة 4: الحل الهندسي + مشهد توضيحي 3D بالذكاء الاصطناعي
+    # =================================================================
+    s4 = prs.slides.add_slide(blank)
+    add_header(s4, "03", "الحل المبتكر: منظومة Albaraa-AI-OS", "تبسيط الفكرة: فريق من الوكلاء المتخصصين يعملون بتناغم تحت قيادة منسق ذكي", "الزمن: 01:30 د")
+
+    ai_3d_brain = _generate_ai_3d_illustration(
+        "central glowing golden AI orchestrator core connected to 6 futuristic holographic satellite agent nodes",
+        "agents_network",
+    )
+    if ai_3d_brain:
+        temp_files.append(ai_3d_brain)
+        add_3d_panel(s4, 0.65, 1.65, 5.4, 5.1, border=CYAN)
+        s4.shapes.add_picture(ai_3d_brain, Inches(0.8), Inches(1.8), width=Inches(5.1))
+    else:
+        add_3d_panel(s4, 0.65, 1.65, 5.4, 5.1, border=CYAN)
+        add_txt(s4, "نواة التنسيق الذكي\n(Multi-Agent Core)", 0.9, 3.5, 4.9, 1.5, size=24, bold=True, color=CYAN, align=PP_ALIGN.CENTER)
+
+    cards_s4 = [
+        ("1. وكيل البحث والتوثيق (Research Agent)", "يسترجع المراجع العلمية الحقيقية بصيغة APA 7th ويمنع الهلوسة."),
+        ("2. التوجيه بالتعلم المعزز (RL Router)", "يختار المسار والوكيل الأسرع والأدق لكل مهمة تلقائياً."),
+        ("3. معالج اللهجة السعودية (Arabic NLP)", "يفهم الطلبات باللهجة المحلية ويحولها لصياغة أكاديمية رصينة."),
+    ]
+    cy = 1.65
+    for c_h, c_b in cards_s4:
+        add_3d_panel(s4, 6.35, cy, 6.4, 1.52, border=GOLD)
+        add_txt(s4, c_h, 6.55, cy + 0.18, 6.0, 0.48, size=18, bold=True, color=GOLD)
+        add_txt(s4, c_b, 6.55, cy + 0.72, 6.0, 0.65, size=14, bold=False, color=WHITE)
+        cy += 1.78
+    _set_speaker_notes(
+        s4,
+        "الدقيقة 03:00 - 04:30 | الحل المبتكر",
+        "بدلاً من الاعتماد على نموذج ذكاء اصطناعي واحد يتشتت في المهام الطويلة، قسّمتُ العمل على وكلاء مستقلين: وكيل للبحث، وكيل للبرمجة، ووكيل للتدقيق، يربطهم موجه تعلم معزز.",
+    )
+
+    # =================================================================
+    # الشريحة 5: المعمارية السداسية ثلاثية الأبعاد (28 ملفاً برمجياً)
+    # =================================================================
+    s5 = prs.slides.add_slide(blank)
+    add_header(s5, "04", "الهندسة المعمارية السداسية (28 ملفاً برمجياً)", "توزيع معياري محكم على 6 طبقات: النواة، الأمن، الوسائط، الذكاء، القنوات، والرصد", "الزمن: 01:30 د")
+
+    arch_img = render_architecture_diagram("cinematic_arch_3d.png")
+    if arch_img and os.path.exists(arch_img):
+        temp_files.append(arch_img)
+        add_3d_panel(s5, 1.55, 1.42, 10.2, 5.7, border=GOLD)
+        s5.shapes.add_picture(arch_img, Inches(1.75), Inches(1.52), width=Inches(9.8))
+    _set_speaker_notes(
+        s5,
+        "الدقيقة 04:30 - 06:00 | المعمارية السداسية",
+        "تتكون المنظومة فعلياً من 28 ملفاً برمجياً موزعة على 6 طبقات؛ تبدأ من بوابة القنوات وواتساب في الأعلى، مروراً بطبقة الأمن السيبراني، وحتى طبقة الرصد اللحظي في الأسفل.",
+    )
+
+    # =================================================================
+    # الشريحة 6: الأمن السيبراني والحوكمة الوطنية (PDPL + Key Rotation)
+    # =================================================================
+    s6 = prs.slides.add_slide(blank)
+    add_header(s6, "05", "الأمن السيبراني وحوكمة البيانات", "تطبيق مبدأ الخصوصية منذ التصميم وفق التشريعات السعودية", "الزمن: 01:00 د")
+
+    ai_3d_shield = _generate_ai_3d_illustration(
+        "futuristic 3D digital security shield with golden padlock and encrypted holographic data streams",
+        "cyber_shield",
+    )
+    if ai_3d_shield:
+        temp_files.append(ai_3d_shield)
+        add_3d_panel(s6, 0.65, 1.65, 5.0, 5.1, border=EMERALD)
+        s6.shapes.add_picture(ai_3d_shield, Inches(0.8), Inches(1.8), width=Inches(4.7))
+
+    sec_items = [
+        ("نظام حماية البيانات الشخصية (PDPL)", "تعمية وإخفاء البيانات الشخصية (vault_masking.py) قبل المعالجة السحابية."),
+        ("سياسة تدوير المفاتيح (Key Rotation Policy)", "تدوير آلي لمفاتيح API لمنع الاختراق وضمان استمرارية الاتصال."),
+        ("درع منع الحقن النصي (Safe Guard)", "فحص المدخلات لحظر أي محاولات تلاعب أو حقن أوامر خبيثة."),
+        ("سجل التدقيق الجنائي (Audit Ledger)", "سلسلة تجزئة SHA-256 غير قابلة للتعديل توثق كل عملية برمجية."),
+    ]
+    sy = 1.55
+    for sh_t, sh_d in sec_items:
+        add_3d_panel(s6, 5.95, sy, 6.8, 1.18, border=CYAN)
+        add_txt(s6, sh_t, 6.15, sy + 0.12, 6.4, 0.42, size=16, bold=True, color=EMERALD)
+        add_txt(s6, sh_d, 6.15, sy + 0.56, 6.4, 0.50, size=13, bold=False, color=WHITE)
+        sy += 1.33
+    _set_speaker_notes(
+        s6,
+        "الدقيقة 06:00 - 07:00 | الأمن السيبراني",
+        "أوليتُ جانب الأمان عناية خاصة؛ فالنظام يطبق نظام حماية البيانات الشخصية السعودي PDPL، ويدوّر مفاتيح الربط تلقائياً، ويوثق كل إجراء بسجل تجزئة جنائي غير قابل للتعديل.",
+    )
+
+    # =================================================================
+    # الشريحة 7: الربط بالمقررات الدراسية (16 مقرراً تخصصياً)
+    # =================================================================
+    s7 = prs.slides.add_slide(blank)
+    add_header(s7, "06", "التكامل الأكاديمي: ربط 16 مقرراً بالتطبيق العملي", "كيف تحولت مقررات دبلوم الذكاء الاصطناعي إلى وحدات برمجية عاملة؟", "الزمن: 01:00 د")
+
+    courses_groups = [
+        ("البرمجة والخوارزميات", "مقدمة تطبيقات الحاسب • البرمجة بالبايثون • الخوارزميات والمنطق • خوارزميات البحث", "main.py • orchestrator.py • memory_engine.py", GOLD),
+        ("الذكاء الاصطناعي والتعلم", "تعلّم الآلة • التعلم العميق • التعلم المعزز • النظم الخبيرة", "rl_router.py • ml_intent_anomaly.py • learning_agent.py", CYAN),
+        ("البيانات واللغات والروبوتية", "معالجة اللغات الطبيعية • علم البيانات • قواعد البيانات • الروبوتية", "arabic_nlp.py • office_tools.py • robotics_bridge.py", EMERALD),
+    ]
+    gx = 8.95
+    for g_title, g_courses, g_files, g_col in courses_groups:
+        add_3d_panel(s7, gx, 1.85, 3.8, 4.7, border=g_col)
+        add_txt(s7, g_title, gx + 0.2, 2.1, 3.4, 0.6, size=19, bold=True, color=g_col, align=PP_ALIGN.CENTER)
+        add_txt(s7, g_courses, gx + 0.2, 2.95, 3.4, 1.8, size=15, bold=False, color=WHITE, align=PP_ALIGN.CENTER)
+        add_txt(s7, g_files, gx + 0.2, 5.0, 3.4, 1.1, size=13, bold=True, color=MUTED, align=PP_ALIGN.CENTER)
+        gx -= 4.18
+    _set_speaker_notes(
+        s7,
+        "الدقيقة 07:00 - 08:00 | الربط الأكاديمي",
+        "كل وحدة في هذا النظام هي ترجمة مباشرة لما درسته في مقررات الدبلوم الستة عشر؛ من أساسيات البايثون وقواعد البيانات وحتى التعلم المعزز والروبوتية.",
+    )
+
+    # =================================================================
+    # الشريحة 8: النتائج الكمية — مقارنة قبل وبعد التطبيق
+    # =================================================================
+    s8 = prs.slides.add_slide(blank)
+    add_header(s8, "07", "النتائج الكمية المعتمدة (قبل وبعد التطبيق)", "قياس الأداء الميداني في أكاديمية التعلّم بالرياض", "الزمن: 01:30 د")
+
+    kx = 10.45
+    for item in APPROVED_KPIS.values():
+        add_3d_panel(s8, kx, 1.85, 2.35, 4.8, border=EMERALD)
+        add_txt(s8, item["label"], kx + 0.1, 2.05, 2.15, 0.85, size=15, bold=True, color=WHITE, align=PP_ALIGN.CENTER)
+        add_txt(s8, f"قبل: {item['before']}", kx + 0.1, 3.05, 2.15, 0.5, size=13, bold=False, color=CORAL, align=PP_ALIGN.CENTER)
+        add_txt(s8, f"بعد: {item['after']}", kx + 0.1, 3.60, 2.15, 0.6, size=15, bold=True, color=CYAN, align=PP_ALIGN.CENTER)
+        add_txt(s8, f"+{item['improvement']}", kx + 0.1, 4.65, 2.15, 0.9, size=26, bold=True, color=GOLD, align=PP_ALIGN.CENTER)
+        kx -= 2.48
+    _set_speaker_notes(
+        s8,
+        "الدقيقة 08:00 - 09:30 | النتائج الرقمية",
+        "أثبتت الاختبارات المعيارية انخفاض زمن الإنجاز من 180 دقيقة إلى 12 دقيقة بنسبة تحسن 93.3%، وتراجع الجهد اليدوي إلى 10.5% إشراف بشري فقط.",
+    )
+
+    # =================================================================
+    # الشريحة 9: التحليل البصري لنسب التحسن (%)
+    # =================================================================
+    s9 = prs.slides.add_slide(blank)
+    add_header(s9, "08", "التحليل البصري لنسب التحسن التشغيلية", "تمثيل بياني دقيق لمؤشرات الكفاءة والاعتمادية", "الزمن: 01:00 د")
+
+    kpi_img = render_kpi_benchmark_chart("cinematic_kpi_3d.png")
+    if kpi_img and os.path.exists(kpi_img):
+        temp_files.append(kpi_img)
+        add_3d_panel(s9, 1.3, 1.5, 10.7, 5.5, border=CYAN)
+        s9.shapes.add_picture(kpi_img, Inches(1.5), Inches(1.65), width=Inches(10.3))
+    _set_speaker_notes(
+        s9,
+        "الدقيقة 09:30 - 10:30 | الرسم البياني",
+        "يوضح هذا الرسم البياني الفارق المحقق في كل محور؛ حيث تتصدر سرعة الإنجاز بنسبة 93.3% يليها تقليل الجهد اليدوي بنسبة 89.5%.",
+    )
+
+    # =================================================================
+    # الشريحة 10: شريحة العرض الحي المباشر (Live Demo — 3 دقائق)
+    # =================================================================
+    s10 = prs.slides.add_slide(blank)
+    add_header(s10, "09", "التجربة الحية المباشرة (Live System Demo)", "اختبار فعلي لمنظومة Albaraa-AI-OS على السحابة (Render + Supabase)", "الزمن: 03:00 د")
+
+    demo_steps = [
+        ("الخطوة 1: الإدخال الطبيعي", "إرسال أمر صوتي أو نصي باللهجة السعودية عبر واتساب أو الويب.", GOLD),
+        ("الخطوة 2: المعالجة والأمان", "تطبيع اللهجة، فحص الحقن النصي، وتوزيع المهمة عبر RL Router.", CYAN),
+        ("الخطوة 3: المخرج المعتمد", "استلام تقرير أو رسم بياني موثق بالمراجع ومطابق بنسبة 100%.", EMERALD),
+    ]
+    dx = 8.95
+    for d_t, d_d, d_c in demo_steps:
+        add_3d_panel(s10, dx, 2.0, 3.8, 4.3, border=d_c)
+        add_txt(s10, d_t, dx + 0.2, 2.4, 3.4, 0.7, size=20, bold=True, color=d_c, align=PP_ALIGN.CENTER)
+        add_txt(s10, d_d, dx + 0.25, 3.5, 3.3, 2.0, size=16, bold=False, color=WHITE, align=PP_ALIGN.CENTER)
+        dx -= 4.18
+    _set_speaker_notes(
+        s10,
+        "الدقيقة 10:30 - 13:30 | العرض الحي (3 دقائق)",
+        "الآن سأجري أمامكم تجربة حية لمدة 3 دقائق؛ سأرسل طلباً للنظام وسنراقب معاً سرعة الاستجابة، تدوير المفاتيح، وجودة المخرج النهائي.",
+    )
+
 

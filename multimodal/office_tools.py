@@ -98,11 +98,7 @@ def _ar_text(text: Any, max_len: int = 0) -> str:
     if not s or not re.search(r"[\u0600-\u06FF]", s):
         return s
     try:
-        reshaped = arabic_reshaper.reshape(s)
-        try:
-            return get_display(reshaped, base_dir="R")
-        except TypeError:
-            return get_display(reshaped)
+        return arabic_reshaper.reshape(s)
     except Exception:
         return s
 

@@ -37,6 +37,10 @@ _FOREIGN_SCRIPT_RE = re.compile(
     r"[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFa-zA-Z0-9\s\.,،؛:؟!؟\(\)\[\]\{\}\-\—\–\_/\\@#\$%\^&\*\+=\<\>\|\'\"«»•✓✗✅⚠️❌\n\r\t]"
 )
 
+# تعبير نمطي لحذف المربعات النصية المشوهة (+---+) والأسطر البرمجية المتسربة
+_ASCII_BOX_RE = re.compile(r"(?m)^[ \t]*\+[-=+]{3,}\+[ \t]*\n?")
+_LEAKED_PROMPT_RE = re.compile(r"(?m)^[ \t]*[•\-*]?\s*of a section.*$\n?", re.IGNORECASE)
+
 # استبدال العبارات الإنشائية الآلية بصياغة متدرب أكاديمي رصينة وطبيعية
 _AI_CLICHE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"في ظل التطور المتسارع\s*(?:الذي يشهده العالم|للتقنية)?"), "مع توسع الاعتماد على الأنظمة الرقمية"),
@@ -59,13 +63,15 @@ def normalize_arabic_dialect(text: str) -> str:
 
 
 def sanitize_foreign_scripts(text: str) -> str:
-    """تنظيف النص من أي أحرف غير عربية أو إنجليزية تسللت أثناء التوليد."""
+    """تنظيف النص من أي أحرف غير عربية أو إنجليزية أو مربعات ASCII تسللت أثناء التوليد."""
     if not text:
         return text
     out = text
     for bad_word, fixed_word in FORBIDDEN_TYPOS_AND_CLICHES.items():
         if bad_word in out:
             out = out.replace(bad_word, fixed_word)
+    out = _ASCII_BOX_RE.sub("", out)
+    out = _LEAKED_PROMPT_RE.sub("", out)
     out = _FOREIGN_SCRIPT_RE.sub("", out)
     return out
 

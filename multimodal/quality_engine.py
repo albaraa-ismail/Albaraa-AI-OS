@@ -521,9 +521,15 @@ def validate_section_content(title: str, body: str, *, min_words: int = 30,
         ("no_failure_messages", "رصد رسالة تعذر أو نصاً مؤقتاً داخل القسم."),
         ("encoding", "رصد تشوهاً محتملاً في الترميز."),
     ) if not checks[key]]
+    review = audit_academic_content(content)
+    # لا نرفض المستند المجمع بسبب تكرار مقصود بين الملخص والنتائج أو خلايا الجداول.
+    # في القسم الواحد نمنع التكرار الحرفي الطويل فقط؛ التشابه الدلالي المحتمل للمراجعة.
+    if _normalized(title) != _normalized("المستند النهائي"):
+        checks["no_exact_long_repetition"] = not review["finding_counts"].get("duplicate_paragraph", 0)
+        if not checks["no_exact_long_repetition"]:
+            issues.append("فقرة طويلة مكررة داخل القسم؛ أعد صياغة القسم دون تكرار.")
     return {"passed": not issues, "checks": checks, "issues": issues,
-            "word_count": count, "failure_line_numbers": failures,
-            "review": audit_academic_content(content)}
+            "word_count": count, "failure_line_numbers": failures, "review": review}
 
 
 def validate_research_sections(sections: list[tuple[str, str, bool]], *,
@@ -773,7 +779,7 @@ def _duplicate_paragraphs(lines: list[str]) -> list[dict[str, Any]]:
             continue
         signature = " ".join(tokens)
         if signature in exact:
-            findings.append(_review_item("duplicate_paragraph", "فقرة طويلة مكررة حرفياً بعد توحيد الكتابة.", line=number, earlier_line=exact[signature]))
+            findings.append(_review_item("duplicate_paragraph", "فقرة طويلة مكررة حرفياً بعد توحيد الكتابة.", severity="high", line=number, earlier_line=exact[signature]))
             continue
         exact[signature] = number
         sample = tokens[:240]
@@ -795,6 +801,63 @@ def _duplicate_paragraphs(lines: list[str]) -> list[dict[str, Any]]:
     return findings
 
 
+# ١٣-أ. مؤشرات الإطالة والتشابه اللفظي دون نموذج خارجي أو حذف تلقائي
+_COMPACT_STOP = set("في من على الى عن مع ان او و ثم كما قد هذا هذه ذلك تلك التي الذي حيث خلال بين يتم تم يمكن بشكل بشكلها نحو عبر ضمن كل هو هي ما لا لما عند بعد قبل بشكلها ايضا لذلك فان فإن انها انه بها له لها فيه فيها اضافة الى جانب ومن وفي وعلى بما مما وقد وذلك والتي والذي".split())
+_COMPACT_FILLER = re.compile(r"(?:ومن هذا المنطلق|وفي هذا السياق|وتجدر الاشارة الي|ومن الجدير بالذكر|وفي هذا الصدد|مما لا شك فيه|وعلي صعيد متصل|وتاسيسا علي ما سبق|وفي ضوء ما تقدم|ومن هنا ياتي)")
+_EXTRA_RAW = re.compile(r"\\(?:dfrac|tfrac|left|right|sum|sqrt|cdot|alpha|beta)\b|(?<!\w)\$[^$\n]{1,300}\$|^\s*\+[-=+ ]{4,}\+?\s*$")
+
+
+def _compact_terms(line: str) -> set[str]:
+    # تطبيع محدود لأدوات الربط وأل التعريف؛ لا نساوي المصطلحات التقنية المختلفة.
+    result = set()
+    for token in _paragraph_tokens(line):
+        if token in _COMPACT_STOP or len(token) < 3 or token.isdigit():
+            continue
+        if token.startswith(("وال", "بال", "فال", "كال")) and len(token) > 6:
+            token = token[3:]
+        elif token.startswith("ال") and len(token) > 5:
+            token = token[2:]
+        result.add(token)
+    return result
+
+
+def _compact_findings(lines: list[str], existing: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from collections import Counter, defaultdict
+    result = []
+    seen = {}
+    postings = defaultdict(list)
+    known = {f.get("line") for f in existing if f["code"] in ("duplicate_paragraph", "near_duplicate_paragraph")}
+    filler_lines = []
+    for number, line in enumerate(lines[:5000], 1):
+        if line.lstrip().startswith(("|", "•", "-", "*", ">", "#", "```")) or _REF_URL.search(line):
+            continue
+        tokens = _paragraph_tokens(line)
+        if len(tokens) >= 180:
+            result.append(_review_item("long_paragraph", "فقرة طويلة؛ راجع إمكان تقسيمها أو اختصارها دون فقد المعلومات.", line=number, word_count=len(tokens)))
+        if len(tokens) >= 25 and _COMPACT_FILLER.search(_normalized(line)):
+            filler_lines.append(number)
+        if len(tokens) < 40 or len(tokens) > 600:
+            continue
+        terms = _compact_terms(line)
+        if len(terms) < 22:
+            continue
+        votes = Counter(n for term in sorted(terms) for n in postings[term][-24:])
+        if number not in known:
+            for earlier, common in sorted(votes.items(), key=lambda x: (-x[1], x[0]))[:24]:
+                other = seen[earlier]
+                overlap = common / min(len(terms), len(other))
+                jaccard = common / len(terms | other)
+                if overlap >= .78 and jaccard >= .64:
+                    result.append(_review_item("possible_rephrased_repetition", "تشابه مفردات مرتفع بين فقرتين؛ راجع احتمال تكرار الفكرة. ليس حكماً دلالياً.", line=number, earlier_line=earlier, lexical_similarity=round(jaccard, 3)))
+                    break
+        seen[number] = terms
+        for term in terms:
+            postings[term].append(number)
+    if len(filler_lines) >= 3:
+        result.append(_review_item("repeated_transitional_phrases", "تكرر استعمال مقدمات إنشائية؛ راجع ضرورتها في السياق.", lines=filler_lines[:30], occurrences=len(filler_lines)))
+    return result
+
+
 def audit_academic_content(full_text: str, *, references: list | None = None,
                            min_references: int = 0, require_reference_section: bool = False,
                            numbered_citations: bool = False) -> dict[str, Any]:
@@ -804,7 +867,7 @@ def audit_academic_content(full_text: str, *, references: list | None = None,
     lines = full_text.splitlines()
     findings = []
     for i, line in enumerate(lines, 1):
-        if _RAW_MARKUP.search(line):
+        if _RAW_MARKUP.search(line) or _EXTRA_RAW.search(line):
             findings.append(_review_item("raw_markup", "رمز تنسيق خام يحتاج مراجعة قبل إخراج Word.", line=i))
         normalized = _normalized(line)
         # نرصد الادعاء نفسه؛ حتى لو ذُكر أنه تاريخي، يلزم إسناده عند اعتماده.
@@ -816,6 +879,7 @@ def audit_academic_content(full_text: str, *, references: list | None = None,
                 findings.append(_review_item(code, "ادعاء يحتاج دليلاً خارجياً أو سجل اختبار أو توضيحاً لحدوده؛ لم يتم التحقق منه آلياً.", severity="high", line=i))
                 break
     findings.extend(_duplicate_paragraphs(lines))
+    findings.extend(_compact_findings(lines, findings))
     # التكرار المرجعي للأرقام قد يكون مقصوداً في الملخص والنتائج؛ لا نحذف أي قيمة.
     metric_terms = {"task_speed": "دقيقة", "structure_accuracy": "هيكل", "manual_effort": "يدوي",
                     "citation_reliability": "مراجع", "service_availability": "توافر"}
@@ -848,6 +912,8 @@ def audit_academic_content(full_text: str, *, references: list | None = None,
             "review_ready": not any(f["severity"] == "high" for f in findings),
             "human_review_required": True, "evidence_verified": False,
             "repetition_scan_limited": len(lines) > 5000,
+            "semantic_repetition_verified": False,
+            "compactness_scope": "تشابه لفظي ومؤشرات تحريرية فقط؛ لا حذف تلقائي ولا ضمان لخلو النص من الحشو.",
             "scope": "رصد مؤشرات نصية محلياً؛ لا تحقق خارجي من الأدلة أو المراجع أو صحة الادعاءات."}
 
 

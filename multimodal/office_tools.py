@@ -601,7 +601,7 @@ def _build_word_doc(
     meta_info: dict[str, str] | None = None,
     body_font_size: float = 14.0,
     is_thesis: bool = False,
-) -> None:
+) -> bool:
     from docx import Document
     from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -770,7 +770,7 @@ def _build_word_doc(
         logos = list(_official_logo_slots())
         if with_cover and not all(logos):
             send_msg(cid, "تعذر العثور على الشعارين الرسميين في assets/logos؛ لم يتم إرسال البحث حتى لا يُستبدل شعار بآخر.")
-            return
+            return False
     if with_cover:
         # الترويسة الرسمية المطابقة لمسودة البحث: يمين (الكليشة الرسمية) | وسط (شعار المؤسسة) | يسار (شعار الأكاديمية)
         if is_thesis and meta.get("header_org"):
@@ -823,7 +823,7 @@ def _build_word_doc(
                 except Exception:
                     if project_doc:
                         send_msg(cid, "تعذر إدراج شعار المؤسسة؛ لم يتم إرسال البحث.")
-                        return
+                        return False
 
             # 3. العمود الأيسر: شعار أكاديمية التعلم
             c_left = hdr_tbl.cell(0, 2)
@@ -837,7 +837,7 @@ def _build_word_doc(
                 except Exception:
                     if project_doc:
                         send_msg(cid, "تعذر إدراج شعار الأكاديمية؛ لم يتم إرسال البحث.")
-                        return
+                        return False
             doc.add_paragraph()
         elif logos:
             logo_list = logos[:2]
@@ -1276,13 +1276,13 @@ def _build_word_doc(
             check = validate_section_content("المستند النهائي", "\n".join(paragraphs), min_words=30)
             if not check["passed"]:
                 send_msg(cid, "لم يجتز ملف Word النهائي فحص المحتوى؛ لم يتم إرساله.")
-                return
+                return False
         audit_summary = ""
         if is_thesis:
             report = audit_research_docx(path, profile="albaraa" if full_project else "general")
             if not report["passed"]:
                 send_msg(cid, "لم يجتز المستند النهائي الفحص البنيوي؛ لم يتم إرساله.\n" + "\n".join(report["issues"][:8]))
-                return
+                return False
             audit = report["audit"]
             if _EVIDENCE_CODES.intersection(_review_counts(audit)):
                 # قد تكون نتائج دراسة منشورة أو وصفاً تاريخياً؛ لا نحكم على صحتها من نمط نصي.
@@ -1306,6 +1306,8 @@ def _build_word_doc(
         _drop(path, cover, mid_img, chart_img)
     del doc
     gc.collect()
+    # نجاح هنا يعني قبول واجهة الإرسال، وليس قراءة المستلم للملف.
+    return True
 
 
 # ────────── 5. مراجعة النص العلمي ──────────
@@ -1336,7 +1338,7 @@ def _safe_url(domain: str, path: str = "") -> str:
 
 # ────────── 6. إعداد الأبحاث والتقارير ──────────
 
-def make_word(cid: str, msg: str) -> None:
+def make_word(cid: str, msg: str) -> bool:
     started = time.monotonic()
     low_msg = msg.lower()
     is_deep_thesis = _is_academic_thesis(msg)
@@ -1377,7 +1379,7 @@ def make_word(cid: str, msg: str) -> None:
         logos = _extract_and_fetch_logos(msg, max_logos=2)
         if is_albaraa and not all(_official_logo_slots()):
             send_msg(cid, "الشعاران الرسميان مطلوبان: assets/logos/IMG_0486.jpeg و assets/logos/IMG_0484.jpeg. لم يبدأ التوليد.")
-            return
+            return False
         real_refs, real_abstracts = _fetch_real_academic_refs(title, limit=18)
 
         meta_info = {
@@ -1397,7 +1399,7 @@ def make_word(cid: str, msg: str) -> None:
 
         if not is_partial_custom and not real_refs.strip():
             send_msg(cid, "لم تتوفر مراجع قابلة للتتبع؛ أوقفنا التوليد قبل استهلاك طلبات الأقسام. أعد المحاولة لاحقاً أو زود النظام بمصادر موثقة.")
-            return
+            return False
         cv_dict = {}  # لا ترسل سجل السيرة الخاص إلى مزود التوليد تلقائياً.
         gh_link = cv_dict.get("github") or _safe_url("github.com", "/albaraa-ismail")
         li_link = cv_dict.get("linkedin") or _safe_url("linkedin.com", "/in/albaraa-ismail")
@@ -1540,6 +1542,30 @@ def make_word(cid: str, msg: str) -> None:
                 "اعرض جدولاً فنياً شاملاً ومكتملاً من 4 أعمدة (م | المسار والوحدة البرمجية | المدخلات والمخرجات التشغيلية | آلية ضمان الجودة والاعتمادية) يوثق جميع ملفات المنظومة البرمجية الحقيقية (28 صفاً مكتملاً من صف 1 إلى صف 28 دون اختصار أو وضع نقاط): يبدأ بالصف 1 (main.py)، الصف 2 (whatsapp_server.py)، ثم ملفات النواة الـ 6 (صفوف 3-8)، ثم الأمن الـ 4 (صفوف 9-12)، ثم الوسائط المتعددة الـ 7 (صفوف 13-19)، ثم الذكاء والذاكرة الـ 6 (صفوف 20-25)، ثم القنوات الروبوتية (صف 26: channels/robotics_bridge.py)، ثم الرصد والتقييم الـ 3 كاملة (صف 27: telemetry/realtime_monitor.py، صف 28: telemetry/evolution_engine.py و telemetry/benchmark_lab.py مع الإشارة لملفات البيئة requirements.txt و Dockerfile). التزم إلزامياً بكتابة محتوى كل خلية في سطر واحد متصل دون ضغط Enter داخل الخلية، وادمج المدخلات والمخرجات في خلية واحدة مفصولة بـ (•) مثل: (المدخل: ... • المخرج: ...) حتى لا ينكسر أي صف إلى سطرين في المستند.",
             ),
         ])
+        # ٥.٠ توافق خطة البحث مع محاور عرض المناقشة: عناوين مستقلة من المصدر.
+        # لا نعتمد على أن النموذج سيختار عناوين فرعية بعينها من تلقاء نفسه.
+        if is_albaraa:
+            aligned_plan = []
+            for section_title, new_page, instruction in full_plan:
+                if section_title == "ثانياً: مناقشة النتائج وخاتمة البحث":
+                    section_title = "ثانياً: مناقشة النتائج وحدود الأدلة"
+                    instruction = "ناقش المؤشرات التاريخية وحدود المقارنة وما لم يُقَس مستقلاً، دون ادعاء نجاح اختبارات أو تعميم نتائج غير موثقة. لا تكرر القيم الرقمية."
+                elif section_title.startswith("رابعاً: قائمة المراجع"):
+                    section_title = section_title.replace("رابعاً:", "خامساً:", 1)
+                elif section_title.startswith("خامساً: الملاحق"):
+                    section_title = section_title.replace("خامساً:", "سادساً:", 1)
+                aligned_plan.append((section_title, new_page, instruction))
+                if "الهندسة المعمارية المتكاملة" in section_title:
+                    aligned_plan.extend([
+                        ("المطلب الأول: تدفق البيانات بين المكونات", False,
+                         "اشرح مسار الطلب استناداً إلى الوحدات الفعلية في الجرد: الاستقبال والتحقق والتوجيه، المعالجة وتوليد المخرج، ثم الفحص والتسليم. قدم ثلاث خطوات مرقمة بصيغة 1. اسم الخطوة: شرحها، مع تفصيل علمي يوضح حالات الفشل وحدود الأدلة. لا تدّع أن كل الطلبات تسلك المسار نفسه."),
+                        ("المطلب الثاني: الوكلاء الذكيون ومهامهم", False,
+                         "اشرح الوكلاء والمحركات الفعلية من الجرد، وميّز الوكيل عن المحرك والخدمة الخارجية. اذكر أسماء الأصناف الموجودة في الجرد فقط، مع أمثلة بصيغة • ClassName: شرح الوظيفة، دون اختلاق أسماء أو قدرات أو نتائج تشغيل. ثم اشرح التنسيق وحدوده."),
+                    ])
+                if "التوصيات والمقترحات المستقبلية" in section_title:
+                    aligned_plan.append(("رابعاً: خاتمة البحث", False,
+                         "اكتب خاتمة مستقلة تجيب عن مشكلة البحث وأهدافه وتلخص ما يدعمه وصف المشروع وما يحتاج إلى اختبار مستقل. لا تخترع نتائج أو تكرر المؤشرات الرقمية أو التوصيات."))
+            full_plan = aligned_plan
         if not is_albaraa:
             full_plan = [
                 ("الإهداء والسيرة الذاتية", True, "اكتب إهداءً موجزاً؛ اترك بيانات السيرة غير المقدمة فارغة دون اختلاق."),
@@ -1583,7 +1609,7 @@ def make_word(cid: str, msg: str) -> None:
         cv_text = _academic_cv_body() if is_albaraa and not is_partial_custom else ""
         if is_albaraa and not is_partial_custom and not cv_text:
             send_msg(cid, "تعذر استرجاع البيانات الأكاديمية للسيرة؛ لم يتم إرسال البحث.")
-            return
+            return False
         plan = [("الإهداء" if is_albaraa and t == "الإهداء والسيرة الذاتية" else t, page,
                  "اكتب إهداءً أكاديمياً موجزاً فقط." if is_albaraa and t == "الإهداء والسيرة الذاتية" else ins)
                 for t, page, ins in plan]
@@ -1615,7 +1641,7 @@ def make_word(cid: str, msg: str) -> None:
             if is_albaraa and "الملحق (2)" in sec_title:
                 if not inventory:
                     send_msg(cid, "تعذر جرد ملفات المشروع؛ لم يتم إرسال البحث.")
-                    return
+                    return False
                 sections.append((sec_title, _inventory_table(inventory), new_page))
                 continue
             if not instruction:
@@ -1624,11 +1650,11 @@ def make_word(cid: str, msg: str) -> None:
             if "قائمة المراجع" in sec_title:
                 if not real_refs:
                     send_msg(cid, "لم تتوفر مراجع مسترجعة؛ لم يتم إرسال البحث. أعد المحاولة لاحقاً أو زود النظام بالمراجع.")
-                    return
+                    return False
                 sections.append((sec_title, real_refs, new_page))
                 continue
             prev_summary = "\n".join(covered_outline[-8:]) if covered_outline else "لا يوجد (هذا بداية البحث)."
-            allow_repo_list = any(k in sec_title for k in ("المبحث الثاني: الهندسة المعمارية", "الملحق (2)"))
+            allow_repo_list = any(k in sec_title for k in ("المبحث الثاني: الهندسة المعمارية", "تدفق البيانات بين المكونات", "الوكلاء الذكيون ومهامهم", "الملحق (2)"))
             section_repo_block = (
                 repo_context
                 if allow_repo_list
@@ -1656,10 +1682,10 @@ def make_word(cid: str, msg: str) -> None:
             body = _validated_word_section(sec_title,
                 f"عنوان البحث: {title}\nسياق الطلب كاملاً: {msg}\nالقسم: {sec_title}", sys_p,
                 min_words=30 if sec_title in ("الإهداء", "شكر وتقدير") else 120,
-                evidence_gate=is_albaraa and any(k in sec_title for k in ("منهجية الدراسة", "Benchmarking", "مناقشة النتائج", "مقياس ليكرت")))
+                evidence_gate=is_albaraa and any(k in sec_title for k in ("منهجية الدراسة", "Benchmarking", "مناقشة النتائج", "مقياس ليكرت", "خاتمة البحث")))
             if not body:
                 send_msg(cid, f"لم يجتز القسم ({sec_title}) فحص المحتوى أو الأدلة؛ لم يتم إرسال البحث.")
-                return
+                return False
             cleaned_lines: list[str] = []
             for raw_l in body.split("\n"):
                 norm_l = re.sub(r"\s+", " ", raw_l).strip()
@@ -1673,7 +1699,7 @@ def make_word(cid: str, msg: str) -> None:
 
             if not validate_section_content(sec_title, clean_body, min_words=30 if sec_title in ("الإهداء", "شكر وتقدير") else 120)["passed"]:
                 send_msg(cid, f"القسم ({sec_title}) ناقص بعد إزالة التكرار؛ لم يتم إرسال البحث.")
-                return
+                return False
             if is_albaraa and "Benchmarking" in sec_title:
                 clean_body += "\nالمؤشرات التاريخية كما وردت في دراسة الحالة السابقة؛ ليست قياسات حية أو نتائج تحقق مستقل.\n| المؤشر | قبل | بعد | التحسن النسبي |\n|---|---|---|---|\n" + "\n".join(f"| {m['label']} | {m['before']} | {m['after']} | {str(m['improvement_pct']).rstrip('%')}% |" for m in metrics_list)
             sections.append((sec_title, clean_body, new_page))
@@ -1681,7 +1707,7 @@ def make_word(cid: str, msg: str) -> None:
             covered_outline.append(f"- {sec_title}: {first_line[:110]}")
 
         if not _word_gate(cid, sections, tuple(t for t, _, _ in plan), cv_text=cv_text):
-            return
+            return False
         chart_d = (
             {
                 "title": "مؤشرات تاريخية غير متحقق منها مستقلاً (%)",
@@ -1702,7 +1728,7 @@ def make_word(cid: str, msg: str) -> None:
             if is_albaraa
             else "دراسة علمية وبحث أكاديمي تحليلي متكامل"
         )
-        _build_word_doc(
+        return _build_word_doc(
             cid,
             title,
             thesis_subtitle,
@@ -1718,7 +1744,6 @@ def make_word(cid: str, msg: str) -> None:
             body_font_size=14.0,
             is_thesis=True,
         )
-        return
 
     send_msg(cid, "📄 جاري جمع البيانات الموثقة، جلب الشعارات، وإعداد التقرير التنفيذي...")
     title = _clean_title(msg)
@@ -1777,7 +1802,7 @@ def make_word(cid: str, msg: str) -> None:
             f"- حساب البرمجة: {gh_full}\n"
             f"- الحساب المهني: {li_full}\n"
         )
-        _build_word_doc(
+        return _build_word_doc(
             cid,
             "السيرة الذاتية الرسمية",
             f"{cv_data.get('name', 'البراء بن إسماعيل ميان')} — دبلوم الذكاء الاصطناعي",
@@ -1793,7 +1818,6 @@ def make_word(cid: str, msg: str) -> None:
             body_font_size=13.5,
             is_thesis=False,
         )
-        return
 
     if is_ac:
         heads = [
@@ -1857,7 +1881,7 @@ def make_word(cid: str, msg: str) -> None:
         body = _validated_word_section(h, f"العنوان: {title}\nالمحور المطلوب: {h}\nالتفاصيل: {msg}", sys_p)
         if not body:
             send_msg(cid, f"لم يجتز المحور ({h}) فحص المحتوى؛ لم يتم إرسال المستند.")
-            return
+            return False
         clean_lines: list[str] = []
         for raw_l in body.split("\n"):
             norm_l = re.sub(r"\s+", " ", raw_l).strip()
@@ -1871,13 +1895,13 @@ def make_word(cid: str, msg: str) -> None:
         final_sec_body = "\n".join(clean_lines)
         if not validate_section_content(h, final_sec_body, min_words=30)["passed"]:
             send_msg(cid, f"المحور ({h}) ناقص بعد إزالة التكرار؛ لم يتم إرسال المستند.")
-            return
+            return False
         sections.append((h, final_sec_body, idx > 1))
         first_line = next((l.strip() for l in final_sec_body.split("\n") if len(l.strip()) > 20), "")
         covered_exec.append(f"- {h}: {first_line[:110]}")
 
     if not _word_gate(cid, sections, tuple(heads)):
-        return
+        return False
     chart_d = (
         {
             "title": "مؤشرات الكفاءة ونسبة التحسن المتوقعة (%)",
@@ -1912,7 +1936,7 @@ def make_word(cid: str, msg: str) -> None:
         commercial_meta = {
             "prepared_by": "منظومة Albaraa-AI-OS للخدمات التقنية والاستشارية",
         }
-    _build_word_doc(
+    return _build_word_doc(
         cid,
         title,
         "مسودة دراسة علمية للمراجعة" if is_ac else "تقرير استشاري وتنفيذي متكامل",

@@ -786,52 +786,38 @@ class _Deck:
 ASSET_DIR = Path(__file__).resolve().parent.parent / "assets" / "presentation"
 
 
+# ٦. الشعارات الرسمية: ترتيب ثابت بحسب أسماء الملفات المعتمدة من صاحب المشروع.
+_OFFICIAL_LOGO_NAMES = ("IMG_0486.jpeg", "IMG_0484.jpeg")  # المؤسسة، ثم الأكاديمية
+
+
 def _logo_bytes() -> list[bytes]:
-    """الشعاران الأصليان من مستند البحث، دون ترميز داخل الكود."""
+    """لا بحث خارجي ولا تعويض شعار مفقود بصورة أخرى."""
     from PIL import Image
     result = []
-    # ١. الأصول المحلية: المسار القديم ثم مجلد الشعارات الموجود في المستودع.
-    candidates = [ASSET_DIR / name for name in ("logo_1.png", "logo_2.png")]
-    candidates += sorted((ASSET_DIR.parent / "logos").glob("*"))
     seen = set()
-    for path in candidates:
-        if not path.is_file():
-            continue
+    for filename in _OFFICIAL_LOGO_NAMES:
+        path = ASSET_DIR.parent / "logos" / filename
         try:
+            if not 500 < path.stat().st_size <= 10_000_000:
+                raise ValueError("invalid size")
             data = path.read_bytes()
             with Image.open(BytesIO(data)) as image:
+                if image.format != "JPEG" or image.width * image.height > 20_000_000:
+                    raise ValueError("invalid image")
                 image.verify()
             digest = hashlib.sha256(data).digest()
-            if digest not in seen:
-                seen.add(digest)
-                result.append(data)
-        except (OSError, ValueError):
-            continue
-        if len(result) == 2:
-            break
-    if not result:
-        LOG.warning("لا توجد شعارات محلية صالحة؛ سيظهر الغلاف دون شعار.")
+            if digest in seen:
+                raise ValueError("duplicate image")
+            seen.add(digest)
+            result.append(data)
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise ValueError(f"الشعار الرسمي غير صالح أو غير موجود: assets/logos/{filename}") from exc
     return result
 
 
 def _project_logos() -> list[Any]:
-    try:
-        from multimodal.office_tools import _get_saved_local_or_db_logos
-        from PIL import Image
-        paths = _get_saved_local_or_db_logos(max_logos=2) or []
-        valid = []
-        for path in paths:
-            if isinstance(path,(str,os.PathLike)) and os.path.isfile(path):
-                try:
-                    with Image.open(path) as image:
-                        image.verify()
-                    valid.append(path)
-                except Exception:
-                    continue
-        # لا نضيف شعاراً ثالثاً من دون تحقق؛ عند النقص نستخدم الشعارين الأصليين.
-        return valid[:2] if len(valid)>=2 else _logo_bytes()
-    except Exception:
-        return _logo_bytes()
+    # نحافظ على واجهة الاستدعاء السابقة دون استخدام البحث التلقائي القديم.
+    return _logo_bytes()
 
 
 def build_cinematic_3d_defense_deck(
@@ -881,7 +867,7 @@ def build_cinematic_3d_defense_deck(
             d.art_network(s,x=.55,y=1.55,w=4.05,h=4.3)
         logos = _project_logos() if use_project_logos else _logo_bytes()
         for i, logo in enumerate(logos):
-            xx=5.64+i*1.38
+            xx=7.02-i*1.38
             d.shape(s,xx,.34,1.22,.82,color=WHITE,radius=True)
             d.picture(s,logo,xx+.07,.39,1.08,.72)
         d.text(s,"بحث التدريب التعاوني",8.6,.41,4.07,.64,size=17,color=GOLD,bold=True)
@@ -1226,16 +1212,32 @@ def _check_word_source(doc: Any) -> None:
 
 # ٣. عرض مناقشة مستخرج من النسخة التي وافق عليها صاحب البحث صراحة.
 # لا نستخدم أرقام القالب التاريخي ولا نعيد صياغة النتائج بالنموذج.
+# ٧. محاور المناقشة: كل محور مرتبط بعنوان حقيقي في متن Word، لا بفهرسه.
 _DEFENSE_TOPICS = (
-    ("مشكلة البحث", ("مشكلة البحث",)),
-    ("أهداف البحث", ("اهداف البحث", "الاهداف الاجرائية")),
-    ("الفكرة العلمية", ("مفهوم الانظمة المتعددة الوكلاء", "التاصيل النظري", "الوكلاء المتعددين")),
-    ("معمارية المنظومة", ("الهندسة المعمارية", "معمارية المنظومة", "معمارية النظام")),
-    ("الأمان والحوكمة", ("الامن السيبراني", "حماية البيانات", "الامن والحوكمة")),
-    ("منهجية الدراسة", ("منهجية الدراسة", "تصميم العينة")),
-    ("النتائج وحدودها", ("النتائج الكمية", "مناقشة النتائج", "حدود الادلة")),
+    ("مشكلة البحث", ("صياغة مشكلة البحث", "مشكلة البحث")),
+    ("أهداف البحث", ("اهداف البحث الاجرائية", "اهداف البحث")),
+    ("الفكرة العلمية", ("المفهوم الفلسفي والرياضي", "مفهوم الانظمة المتعددة الوكلاء", "التاصيل النظري", "الوكلاء المتعددين")),
+    ("معمارية المنظومة", ("بنية الطبقات", "الهندسة المعمارية", "معمارية المنظومة", "معمارية النظام")),
+    ("تدفق البيانات", ("تدفق البيانات بين المكونات", "تدفق البيانات", "مسار التنفيذ")),
+    ("الوكلاء والخدمات", ("الوكلاء الذكيون ومهامهم", "الوكلاء المتخصصون", "خدمات المنظومة", "وظائفها")),
+    ("اللغة العربية والأمان", ("تطبيع اللهجة السعودية", "معالجة اللغة العربية والامن", "الامن السيبراني", "حماية البيانات", "الامن والحوكمة")),
+    ("منهجية الدراسة", ("المنهج التجريبي التطبيقي", "منهجية الدراسة", "تصميم العينة")),
+    ("النتائج وحدودها", ("مراجعة حدود الادلة", "حدود الادلة", "النتائج الكمية", "مناقشة النتائج")),
     ("التوصيات", ("التوصيات والمقترحات", "توصيات للمطورين", "التوصيات")),
-    ("الخاتمة", ("الخاتمة", "خاتمة البحث")),
+    ("الخاتمة", ("خلاصة علمية شاملة", "الخاتمة", "خاتمة البحث")),
+)
+_DEFENSE_INTROS = (
+    "بدايةً، وش المشكلة اللي حاولت الدراسة تعالجها؟",
+    "من هالمشكلة حددت أهداف البحث، وهنا أبرزها.",
+    "الفكرة الأساسية هي توزيع الأدوار، بدل ما ننظر للذكاء الاصطناعي كأداة واحدة.",
+    "هنا نشوف تقسيم المنظومة كما هو موضح في البحث.",
+    "خلونا نشوف كيف ينتقل الطلب بين المكونات حسب وصف الدراسة.",
+    "كل جزء له دور، وهذي أمثلة من الوصف الموجود في البحث.",
+    "من الجوانب المهمة عندنا اللغة العربية وحماية البيانات. الوصف ما يعني شهادة امتثال.",
+    "عشان نقارن الأداء، البحث يوضح المنهج المستخدم وحدوده.",
+    "هنا نفرّق بين الأرقام المذكورة في الدراسة وبين القياسات المستقلة. ما أعتبرها قياسًا حيًا.",
+    "وش الخطوة الجاية؟ هذي أبرز التوصيات الواردة في البحث.",
+    "وفي الختام، هذي خلاصة الدراسة، مع أهمية التحقق والمراجعة البشرية.",
 )
 
 
@@ -1244,62 +1246,299 @@ def _source_excerpt(text: str, limit: int = 230) -> str:
     return textwrap.shorten(" ".join(text.split()), width=limit, placeholder=" …")
 
 
-def _defense_passages(doc: Any) -> list[tuple[str, str, str]]:
-    paragraphs = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+def _heading_candidate(p: Any) -> bool:
+    t = p.text.strip()
+    if not t or len(t) > 180 or t.startswith(("•", "│", "┌", "▼", ">")):
+        return False
+    if p.style.name.startswith("Heading"):
+        return True
+    if re.match(r"^(?:الفصل|المبحث|(?:اولا|ثانيا|ثالثا|رابعا|خامسا)\s*[:：]|[0-9٠-٩]+(?:[.‑-][0-9٠-٩]+)+\s*)", _normalized(t)):
+        return True
+    return bool(p.runs) and all(r.bold is True for r in p.runs if r.text.strip())
+
+
+def _defense_blocks(doc: Any) -> list[tuple[str, str, list[str]]]:
+    paragraphs = [p for p in doc.paragraphs if p.text.strip()]
+    # نبدأ من الفصل الأول إذا وُجد؛ لا نختار نقاط الملخص أو الفهرس بالخطأ.
+    start = next((i for i,p in enumerate(paragraphs) if _heading_candidate(p)
+                  and _normalized(p.text).startswith("الفصل الاول")), 0)
     selected = []
     used = set()
     for label, aliases in _DEFENSE_TOPICS:
         candidates = []
-        for i, heading in enumerate(paragraphs):
-            if len(heading) > 180 or not any(a in _normalized(heading) for a in aliases):
-                continue
-            # نختار فقرة متن تالية، لا عنوان الفهرس أو سطر الأرقام وحده.
-            for j in range(i + 1, min(i + 5, len(paragraphs))):
-                body = paragraphs[j]
-                if len(body.split()) >= 25 and j not in used:
-                    candidates.append((i, j, heading, body))
-                    break
+        for rank, alias in enumerate(aliases):
+            for i in range(start, len(paragraphs)):
+                p = paragraphs[i]
+                heading = p.text.strip()
+                if i in used or not _heading_candidate(p) or alias not in _normalized(heading):
+                    continue
+                body = []
+                multi = label in ("اللغة العربية والأمان", "منهجية الدراسة")
+                current_heading = heading
+                for q in paragraphs[i+1:i+15]:
+                    t = q.text.strip()
+                    if _heading_candidate(q) and not re.match(r"^\d+[.)]\s", t):
+                        # بعض المحركات تكرر عنوان الفصل ثم تبدأ مباشرة بعنوان فرعي.
+                        if multi and re.match(r"^\d+[.‑-]\d+\s", t):
+                            current_heading = t
+                            continue
+                        if body:
+                            break
+                        continue
+                    if len(t.split()) >= 8 and not re.search(r"[┌┐└┘│─▼]", t):
+                        if multi:
+                            # كل بطاقة من عنوان فرعي مختلف، لا نكرر فقرات التمهيد.
+                            if any(x.startswith(current_heading+"\n") for x in body):
+                                continue
+                            body.append(current_heading+"\n"+t)
+                        else:
+                            body.append(t)
+                    if len(body) >= (3 if multi else 8):
+                        break
+                if body and sum(len(t.split()) for t in body) >= 20:
+                    candidates.append((rank, i, heading, body))
         if not candidates:
-            raise ValueError(f"لم نجد فقرة مصدر كافية لموضوع: {label}")
-        _, j, heading, body = candidates[0]
-        used.add(j)
+            # لا نخترع محوراً عند غياب النص؛ يطلب المستدعي مراجعة المستند.
+            raise ValueError(f"لم نجد نص مصدر كافياً لموضوع: {label}")
+        _, i, heading, body = min(candidates, key=lambda x: (x[0], x[1]))
+        used.add(i)
         selected.append((label, heading, body))
     return selected
+
+
+def _defense_passages(doc: Any) -> list[tuple[str, str, str]]:
+    # الواجهة السابقة محفوظة، مع تحسين تحديد موضع الفقرة.
+    return [(label, heading, "\n".join(body)) for label, heading, body in _defense_blocks(doc)]
+
+
+def _approved_title(doc: Any, title: str) -> str:
+    if title.strip():
+        return title.strip()
+    if doc.core_properties.title.strip():
+        return doc.core_properties.title.strip()
+    for table in doc.tables[:2]:
+        for row in table.rows:
+            for cell in row.cells:
+                if PROJECT_NAME.lower() in cell.text.lower() and "دراسة" in cell.text:
+                    return next((line.strip() for line in cell.text.splitlines() if PROJECT_NAME.lower() in line.lower()), " ".join(cell.text.split()))
+    for p in doc.paragraphs[:15]:
+        if PROJECT_NAME.lower() in p.text.lower() and "دراسة" in p.text:
+            return " ".join(p.text.split())
+    return RESEARCH_TITLE + ": دراسة حالة نظام " + PROJECT_NAME
+
+
+def _metric_table(doc: Any) -> list[list[str]]:
+    """ينقل خلايا جدول النتائج حرفياً؛ عند اختلاف الجداول لا ينتقي أرقاماً اعتباطية."""
+    matches = []
+    for table in doc.tables:
+        if not table.rows or len(table.columns) < 4:
+            continue
+        header = [_normalized(c.text) for c in table.rows[0].cells]
+        if not ("المؤشر" in header[0] and "السابق" in header[1] and "الحالي" in header[2] and "التحسن" in header[3]):
+            continue
+        rows = [[" ".join(c.text.split()) for c in r.cells[:4]] for r in table.rows[1:]]
+        if 1 <= len(rows) <= 6 and all(all(r) and all(len(v)<=28 for v in r[1:]) for r in rows):
+            matches.append(rows)
+    if not matches:
+        return []
+    def signature(rows):
+        # نتسامح مع المسافات والتشكيل فقط؛ الوحدات وأسماء المؤشرات جزء من البيانات.
+        return [tuple(re.sub(r"\s+", "", _normalized(x)) for x in r) for r in rows]
+    if any(signature(r) != signature(matches[0]) for r in matches[1:]):
+        LOG.warning("تعارض محتمل بين جداول المؤشرات؛ لم تُعرض الأرقام آلياً.")
+        return []
+    return matches[0]
+
+
+def _approved_cover(d: _Deck, doc: Any, title: str, digest: str, source_name: str):
+    s = d.new(dark=True, cover=True)
+    d.shape(s,0,0,4.75,H,color=NAVY)
+    d.shape(s,4.75,0,.035,H,color=GOLD)
+    d.art_network(s,x=.48,y=1.55,w=3.8,h=4.1)
+    d.text(s,"تصوّر توضيحي للوكلاء",.35,6.45,4.05,.4,size=14,color=LIGHT,align="center")
+    # المؤسسة يمين الأكاديمية؛ الشعاران لا يتغيران حسب ترتيب ملفات المجلد.
+    for i, logo in enumerate(_logo_bytes()):
+        x=6.95-i*1.65
+        d.shape(s,x,.38,1.50,.95,color=WHITE,radius=True)
+        d.picture(s,logo,x+.06,.43,1.38,.85)
+    d.text(s,"بحث التدريب التعاوني",8.75,.45,3.9,.75,size=19,bold=True,color=GOLD)
+    d.text(s,_source_excerpt(title,165),5.15,1.63,7.55,2.40,size=30,bold=True,color=WHITE,name="Title")
+    facts = _facts()
+    d.text(s,"إعداد المتدرب: "+facts["researcher_name"],5.15,4.33,7.55,.55,size=22,bold=True,color=WHITE)
+    d.text(s,facts["degree"]+" | "+facts["institution"],5.15,4.95,7.55,.60,size=18,color=LIGHT)
+    d.text(s,"12 دقيقة عرض  •  3 دقائق تجربة  •  15 دقيقة مناقشة",5.15,6.10,7.55,.58,size=17,color=GOLD)
+    d.finish(s,60,"السلام عليكم ورحمة الله وبركاته. معكم "+facts["researcher_name"]+". بعرض لكم فكرة البحث وطريقة عمل المنظومة، وبعدها النتائج وحدودها، ثم نجرب ونفتح باب الأسئلة.",f"{source_name} | SHA-256: {digest}")
+
+
+def _excerpt_cards(d: _Deck, slide: Any, body: list[str], *, icon: str = "research") -> list[Any]:
+    # بطاقات قصيرة قابلة للتعديل؛ النص الكامل يبقى في ملاحظات المتحدث.
+    bullets = [t for t in body if re.match(r"^\s*(?:[•*-]|\d+[.)]\s)",t)]
+    chosen = bullets[:3] if len(bullets)>=3 else body[:3]
+    # في الخاتمة نُبقي حدود الأدلة ظاهرة، لا نكتفي بأقوى ادعاء.
+    limit = next((t for t in body if "حدود الادلة" in _normalized(t)), None)
+    if limit and limit not in chosen and len(chosen)==3:
+        chosen[-1]=limit
+    groups = []
+    for i, text in enumerate(chosen):
+        y = (2.50 if len(chosen)==1 else 2.16 if len(chosen)==2 else 1.92)+i*1.55
+        g = d.group(slide,f"Evidence {i+1}")
+        d.shape(g,.72,y,11.90,1.37,color=WHITE,stroke=LINE,radius=True)
+        d.icon(g,icon,11.58,y+.30)
+        if "\n" in text:
+            label, desc = text.split("\n",1)
+            d.text(g,_source_excerpt(label,85),.98,y+.07,10.34,.40,size=20,bold=True,color=TEAL)
+            d.text(g,_source_excerpt(desc,140),.98,y+.49,10.34,.77,size=17,color=NAVY)
+        else:
+            d.text(g,_source_excerpt(text,180),.98,y+.13,10.34,1.08,size=21,color=NAVY)
+        groups.append(g)
+    return groups
+
+
+def _layer_diagram(d: _Deck, slide: Any, body: list[str]) -> list[Any]:
+    # لا نرسم أسماء طبقات من القالب التاريخي؛ نستخرجها من تعداد المصدر.
+    layers=[]
+    for text in body:
+        m=re.match(r"^\s*(?:[•*-]|\d+[.)])?\s*(طبقة\s+[^(:،]{2,40})",text)
+        if m:
+            label=m.group(1).strip()
+            if label not in [x[0] for x in layers]:
+                layers.append((label,text))
+    if not 3 <= len(layers) <= 6:
+        return _excerpt_cards(d,slide,body,icon="code")
+    groups=[]
+    for i,(label,text) in enumerate(layers):
+        x=8.83-(i%3)*4.05; y=1.95+(i//3)*2.30
+        g=d.group(slide,f"Layer {i+1}")
+        d.shape(g,x,y,3.77,2.08,color=WHITE,stroke=LINE,radius=True)
+        d.text(g,label,x+.15,y+.12,3.47,.65,size=21,bold=True,color=TEAL,align="center")
+        files=re.findall(r"[A-Za-z_][A-Za-z_0-9/]*\.py",text)
+        caption="\n".join(f.split("/")[-1] for f in files[:3]) if files else _source_excerpt(text,90)
+        d.text(g,caption,x+.14,y+.83,3.49,1.10,size=15,color=NAVY,align="center")
+        groups.append(g)
+    return groups
+
+
+def _agent_diagram(d: _Deck, slide: Any, body: list[str]) -> list[Any]:
+    # نعرض جميع الأدوار المسماة في المبحث (حتى ستة)، لا نخترع أسماء وكلاء.
+    roles = []
+    for text in body:
+        m = re.match(r"^\s*(?:[•*-]|\d+[.)])\s*([A-Za-z][A-Za-z0-9_]{2,45})\s*[:：–—]?\s*(.+)", text)
+        if m and m.group(1) not in [x[0] for x in roles]:
+            roles.append((m.group(1),m.group(2)))
+    if not 3 <= len(roles) <= 6:
+        return _excerpt_cards(d,slide,body)
+    groups=[]
+    for i,(name,desc) in enumerate(roles):
+        row=i//3; count=min(3,len(roles)-row*3)
+        x=8.83-(i%3)*4.05-(3-count)*2.025; y=1.95+row*2.30
+        g=d.group(slide,f"Agent {i+1}")
+        d.shape(g,x,y,3.77,2.08,color=WHITE,stroke=LINE,radius=True)
+        d.text(g,name,x+.10,y+.15,3.57,.50,size=15,bold=True,color=TEAL,align="center",rtl=False)
+        d.text(g,_source_excerpt(desc,78),x+.15,y+.74,3.47,1.17,size=16,color=NAVY,align="center")
+        groups.append(g)
+    return groups
+
+
+def _flow_diagram(d: _Deck, slide: Any, body: list[str]) -> list[Any]:
+    steps=[]
+    for text in body:
+        m=re.match(r"^\s*\d+[.)]\s*(.{3,55}?)\s*[–—:]\s*(.+)",text)
+        if m:
+            steps.append((m.group(1),m.group(2)))
+    if len(steps)!=3:
+        return _excerpt_cards(d,slide,body,icon="network")
+    groups=[]
+    for i,(label,desc) in enumerate(steps):
+        x=8.84-i*4.05
+        g=d.group(slide,f"Flow {i+1}")
+        d.shape(g,x,2.25,3.72,3.40,color=WHITE,stroke=LINE,radius=True)
+        d.icon(g,"network",x+1.48,2.50)
+        d.text(g,_source_excerpt(label,55),x+.16,3.35,3.40,.72,size=20,bold=True,color=TEAL,align="center")
+        d.text(g,_source_excerpt(desc,112),x+.18,4.12,3.36,1.25,size=17,color=NAVY,align="center")
+        groups.append(g)
+        if i<2:
+            d.arrow(slide,x-.32,3.68,.28,.36,color=TEAL)
+    return groups
+
+
+def _results_visual(d: _Deck, slide: Any, rows: list[list[str]], body: list[str]) -> list[Any]:
+    if not rows:
+        return _excerpt_cards(d,slide,body,icon="data")
+    # جدول بصري بأشكال قابلة للتحرير؛ لا نخلط الدقائق والنسب على محور رسم واحد.
+    cols=[(8.10,4.47),(5.70,2.35),(3.30,2.35),(.78,2.47)]
+    for (x,w),label in zip(cols,("المؤشر","السابق","الحالي","التحسن الوارد")):
+        d.shape(slide,x,1.90,w,.53,color=NAVY)
+        d.text(slide,label,x+.05,1.93,w-.10,.46,size=16,bold=True,color=WHITE,align="center")
+    groups=[]
+    for i,row in enumerate(rows):
+        y=2.47+i*.61
+        g=d.group(slide,f"Metric {i+1}")
+        for j,((x,w),value) in enumerate(zip(cols,row)):
+            d.shape(g,x,y,w,.57,color=WHITE if i%2==0 else "E4F2EE",stroke=LINE)
+            if j==3:
+                m=re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*%",value)
+                percent=float(m.group(1).replace(",",".")) if m else -1
+                if 0 <= percent <= 100:
+                    d.text(g,value,x+.04,y+.015,w-.08,.37,size=16,bold=True,color=TEAL,align="center")
+                    d.shape(g,x+.15,y+.43,w-.30,.07,color=LINE)
+                    if percent:
+                        d.shape(g,x+.15,y+.43,(w-.30)*percent/100,.07,color=TEAL)
+                    continue
+            d.text(g,_source_excerpt(value,65 if j==0 else 28),x+.04,y+.025,w-.08,.52,size=15 if j==0 else 17,bold=j==3,color=TEAL if j==3 else NAVY,align="center")
+        groups.append(g)
+    d.text(slide,"قيم من جدول البحث؛ أشرطة التحسن 0–100%، وليست قياسًا حيًا أو تحققًا مستقلاً.",.78,6.35,11.80,.40,size=17,bold=True,color=AMBER)
+    return groups
 
 
 def build_defense_from_approved_word(docx_path: str, out_path: str = "", *,
                                     human_reviewed: bool = False,
                                     animations: bool = True, title: str = "") -> str:
-    """عرض مختصر مستخرج حرفياً من Word؛ الموافقة البشرية شرط وليست شهادة آلية."""
+    """عرض مناقشة محلي من Word المراجع؛ لا يستدعي نموذجاً ولا يخترع نتائج."""
     from docx import Document
+    from multimodal.quality_engine import audit_academic_content
     if human_reviewed is not True:
         raise ValueError("يلزم تأكيد مراجعة نسخة Word النهائية قبل إنشاء عرض المناقشة.")
     source = Path(docx_path)
+    if source.suffix.lower() != ".docx" or source.stat().st_size > 25_000_000:
+        raise ValueError("يلزم ملف DOCX صالح لا يتجاوز 25 ميغابايت.")
     data = source.read_bytes()
+    with ZipFile(BytesIO(data)) as archive:
+        if sum(item.file_size for item in archive.infolist()) > 100_000_000:
+            raise ValueError("حجم محتويات Word بعد فك الضغط يتجاوز الحد المسموح.")
     digest = hashlib.sha256(data).hexdigest()
     doc = Document(BytesIO(data))
     _check_word_source(doc)
-    passages = _defense_passages(doc)
+    if PROJECT_NAME.lower() not in _all_docx_text(doc).lower().replace("‑","-"):
+        raise ValueError("نسخة البحث لا تشير إلى مشروع Albaraa-AI-OS؛ استخدم التحويل العام للبحوث الأخرى.")
+    blocks = _defense_blocks(doc)
+    metrics = _metric_table(doc)
+    audit = audit_academic_content("\n".join(p.text for p in doc.paragraphs), min_references=8, require_reference_section=True)
     d = _Deck(animations=animations)
-    cover = d.new(dark=True, cover=True)
-    heading = title.strip() or doc.core_properties.title.strip() or next(
-        (p.text.strip() for p in doc.paragraphs if p.text.strip()), source.stem)
-    d.art_network(cover, x=.55, y=1.5, w=4.05, h=4.3)
-    d.text(cover, _source_excerpt(heading, 135), 5.25, 1.35, 7.3, 3.15,
-           size=30, bold=True, color=WHITE)
-    d.text(cover, "عرض مستخرج من نسخة البحث المراجعة", 5.25, 5.0, 7.3, .8,
-           size=20, color=GOLD)
-    d.finish(cover, 45, "السلام عليكم. بعرض لكم فكرة البحث وأهم محاوره، ثم ننتقل للتجربة والأسئلة.",
-             f"{source.name} | SHA-256: {digest}")
-    for label, section, body in passages:
-        slide = d.new(label, "مقتطف من البحث — التفاصيل في ملاحظات الشريحة",
+    _approved_cover(d,doc,_approved_title(doc,title),digest,source.name)
+    for i,(label, section, body) in enumerate(blocks):
+        slide = d.new(label,"من متن البحث المراجع — النص الكامل في ملاحظات الإلقاء",
                       source="المصدر: نسخة Word المراجعة")
-        d.shape(slide,.7,1.9,11.93,3.65,color=WHITE,stroke=LINE,radius=True)
-        d.text(slide,_source_excerpt(body),1.0,2.15,11.3,3.05,size=26,valign="top")
-        d.text(slide,_source_excerpt(section,100),.9,5.75,11.5,.75,size=17,color=TEAL)
-        d.finish(slide,75,body + "\n\nالمقتطف لا يمثل تحققاً مستقلاً من القياسات.",
-                 f"{source.name} — {section}")
-    # ٤. تجربة مقترحة لا نتيجة مصطنعة؛ 45 + 9×75 = 720 ثانية.
+        if label=="معمارية المنظومة":
+            groups=_layer_diagram(d,slide,body)
+        elif label=="تدفق البيانات":
+            groups=_flow_diagram(d,slide,body)
+        elif label=="الوكلاء والخدمات":
+            groups=_agent_diagram(d,slide,body)
+        elif label=="النتائج وحدودها":
+            groups=_results_visual(d,slide,metrics,body)
+        else:
+            groups=_excerpt_cards(d,slide,body,icon="security" if label=="اللغة العربية والأمان" else "research")
+        script=_DEFENSE_INTROS[i]+"\n\nمقتطفات المصدر للمراجعة قبل الإلقاء:\n"+"\n".join(body)
+        if label=="النتائج وحدودها":
+            if metrics:
+                script+="\n\nجدول القيم كما ورد في Word:\n"+"\n".join(" | ".join(row) for row in metrics)
+            script+="\n\nلم يتحقق المحرك من الأدلة أو القياسات أو المراجع خارجياً."
+            if audit.get("finding_total"):
+                script+=f"\nرصد التدقيق النصي {audit['finding_total']} ملاحظة تحتاج مراجعة بشرية؛ لا تعني الموافقة صحة كل ادعاء."
+        d.finish(slide,60,script,f"{source.name} — {section}",groups=groups)
+    # ٨. التجربة خطة وليست نتيجة: 12 دقيقة إلقاء + 3 تجربة + 15 مناقشة.
+    if d.clock!=720:
+        raise RuntimeError("توزيع وقت الإلقاء غير مطابق لـ 12 دقيقة.")
     slide = d.new("التجربة والمناقشة", "3 دقائق للتجربة ثم 15 دقيقة للأسئلة", dark=True)
     d.callout(slide,"التجربة","إرسال طلب قصير ومراجعة المخرج والمراجع أمام اللجنة.",
               6.8,2.0,5.7,2.6,accent=GOLD,dark=True)

@@ -1,4 +1,10 @@
+# -*- coding: utf-8 -*-
+# 1. المكتبات وإعدادات خادم واتساب
 import base64
+import hmac
+import math
+import tempfile
+from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 import html as _html
 import io
@@ -14,15 +20,55 @@ from core.orchestrator import run_task, send_msg
 from flask import Flask, jsonify, request, send_file
 from security.safe_guard import apply_saudi_governance, inspect_prompt_injection, safe_run
 
-OWNER_PHONE = os.environ.get("ADMIN_PHONE", ADMIN_PHONE or "966575475336")
-AHMED_PHONE = os.environ.get("AHMED_PHONE", PARTNER_PHONE or "")
-TARGET_GROUP = os.environ.get("ALLOWED_GROUP", ALLOWED_GROUP or "120363413772983962@g.us")
-
+# تُقرأ الهوية من إعدادات الخادم فقط، ولا تُمنح صلاحيات لرقم افتراضي.
+OWNER_PHONE = os.environ.get("ADMIN_PHONE") or ADMIN_PHONE or ""
+AHMED_PHONE = os.environ.get("AHMED_PHONE") or PARTNER_PHONE or ""
+TARGET_GROUP = os.environ.get("ALLOWED_GROUP") or ALLOWED_GROUP or ""
+OWNER_LID = os.environ.get("WA_OWNER_LID", "").strip()
+PARTNER_LID = os.environ.get("WA_PARTNER_LID", "").strip()
+WEBHOOK_TOKEN = os.environ.get("WA_WEBHOOK_TOKEN", "")
+WEB_PASSWORD = os.environ.get("WA_WEB_PASSWORD", "")
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
 EXECUTOR = ThreadPoolExecutor(max_workers=2)
+_QUEUE = threading.BoundedSemaphore(16)
+_LOCK = threading.RLock()
 SEEN: set[str] = set()
 LAST_TASK: dict[str, str] = {}
 _SCHEDULER_STARTED = False
+
+def _site_csrf(path: str) -> str:
+    return hmac.new(WEB_PASSWORD.encode(), path.encode(), "sha256").hexdigest()
+
+# حماية صفحات البيانات والتعديل بكلمة مرور مستقلة عن مفاتيح واتساب.
+@app.before_request
+def _protect_web_pages():
+    if not request.path.startswith(("/board/", "/site/", "/kpi")):
+        return None
+    if not WEB_PASSWORD:
+        if os.environ.get("WA_ALLOW_PUBLIC_PAGES") == "1":
+            return None
+        return "لم تُضبط كلمة مرور صفحات النظام", 503
+    auth = request.authorization
+    if not auth or not hmac.compare_digest(str(auth.username or "").encode(), b"admin") or not hmac.compare_digest(str(auth.password or "").encode(), WEB_PASSWORD.encode()):
+        return "يلزم تسجيل الدخول", 401, {"WWW-Authenticate": 'Basic realm="Albaraa AI OS"'}
+    # رفض طلبات التعديل العابرة للمواقع عندما يرسل المتصفح ترويسة المصدر.
+    if request.method == "POST" and not (request.path.startswith("/site/") and WEB_PASSWORD and hmac.compare_digest(request.form.get("csrf", "").encode(), _site_csrf(request.path).encode())) and (request.headers.get("Sec-Fetch-Site") == "cross-site" or (request.headers.get("Origin") and urlsplit(request.headers["Origin"]).netloc != request.host)):
+        return "طلب تعديل غير مسموح", 403
+    return None
+
+@app.after_request
+def _protect_response(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.path.startswith(("/board/", "/site/", "/kpi")):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Frame-Options"] = "DENY"
+    # عزل شيفرة المواقع المولدة عن صلاحيات أصل الخادم.
+    if request.path.startswith("/site/"):
+        response.headers["Content-Security-Policy"] = "sandbox allow-scripts allow-forms; base-uri 'none'; object-src 'none'"
+    return response
+
+# 2. الإرسال والجدولة ومنع تكرار الرسائل
 
 def _cdn(*parts: str) -> str:
     return "https" + ":" + "//" + "".join(parts)
@@ -52,38 +98,54 @@ def _send_wa_file(cid: str, file_path: str, file_name: str, caption: str = "", m
                 files={"file": (file_name, f, mime_type)},
                 timeout=35,
             )
-        return resp.status_code in (200, 201)
+        return resp.status_code in (200, 201) and bool(resp.json().get("idMessage"))
     except Exception:
         return False
 
 def _ensure_scheduler() -> None:
     global _SCHEDULER_STARTED
-    if not _SCHEDULER_STARTED:
-        _SCHEDULER_STARTED = True
+    with _LOCK:
+        if _SCHEDULER_STARTED:
+            return
         try:
             from core.auto_scheduler import start_scheduler
             threading.Thread(target=start_scheduler, daemon=True).start()
+            _SCHEDULER_STARTED = True
         except Exception:
-            pass
+            app.logger.warning("تعذر بدء المجدول")
 
 def _mark_seen(mid: str) -> bool:
+    # منع التكرار داخل عملية التشغيل دون استدعاء قاعدة البيانات في مسار الاستقبال.
     if not mid:
         return False
-    if mid in SEEN:
-        return True
-    try:
-        hit = sb("GET", "self_learning_logs", q=f"?user_role=eq.msg_{mid}&limit=1")
-        if isinstance(hit, list) and hit:
-            SEEN.add(mid)
+    with _LOCK:
+        if mid in SEEN:
             return True
-        sb("POST", "self_learning_logs", {"user_role": f"msg_{mid}", "lesson_learned": "seen", "is_active": False})
-    except Exception:
-        pass
-    if len(SEEN) > 500:
-        SEEN.clear()
-    SEEN.add(mid)
-    return False
+        if len(SEEN) >= 5000:
+            SEEN.pop()
+        SEEN.add(mid)
+        return False
 
+
+def _queue_message(mid: str, fn, *args) -> str:
+    # حد للطابور حتى لا تتراكم الطلبات على خادم محدود الموارد.
+    with _LOCK:
+        if mid and mid in SEEN:
+            return "duplicate"
+        if not _QUEUE.acquire(blocking=False):
+            return "busy"
+        _mark_seen(mid)
+        try:
+            future = EXECUTOR.submit(safe_run, fn, *args)
+            future.add_done_callback(lambda _: _QUEUE.release())
+        except Exception:
+            SEEN.discard(mid)
+            _QUEUE.release()
+            return "busy"
+    return "queued"
+
+
+# 3. البحث المساند ولوحات البيانات والمواقع
 def _enrich_for_tech_or_web(cid: str, task: str) -> str:
     """يغذي طلبات المواقع والبرامج والقدرات المتقدمة بأحدث المعلومات الهندسية والتقنية قبل البناء."""
     try:
@@ -130,14 +192,14 @@ def _handle_board_post(board: dict[str, Any], cols: list[str], rows: list[list[A
     return cols, rows, ""
 
 def _extract_chart_metrics(rows: list[list[Any]]) -> tuple[list[str], list[float], float, float]:
-    labels = [str(next(iter(r), "")) for r in rows[:12] if r]
+    labels = [str(next(iter(r), "")) for r in rows[:12]]
     values: list[float] = []
     for r in rows[:12]:
         num = 0.0
         for cell in r:
             try:
                 val = float(str(cell).replace("%", "").strip())
-                if val > 0:
+                if math.isfinite(val):
                     num = val
                     break
             except ValueError:
@@ -150,7 +212,7 @@ def _extract_chart_metrics(rows: list[list[Any]]) -> tuple[list[str], list[float
 @app.route("/board/<int:bid>", methods=["GET", "POST"])
 def live_board(bid: int):
     record = _get_record(bid)
-    if not record or not record.get("lesson_learned"):
+    if not record or record.get("user_role") != "live_board" or not record.get("lesson_learned"):
         return "<h2 dir='rtl'>⚠️ اللوحة غير موجودة</h2>", 404
     try:
         board = json.loads(record["lesson_learned"])
@@ -165,10 +227,12 @@ def live_board(bid: int):
     if request.method == "POST":
         cols, rows, ai_reply = _handle_board_post(board, cols, rows)
         board["cols"], board["rows"] = cols, rows
-        sb("PATCH", "self_learning_logs", {"lesson_learned": json.dumps(board, ensure_ascii=False)}, q=f"?id=eq.{bid}")
+        saved = sb("PATCH", "self_learning_logs", {"lesson_learned": json.dumps(board, ensure_ascii=False)}, q=f"?id=eq.{bid}")
+        if not saved:
+            return "تعذر حفظ التعديل", 503
 
     labels, values, avg_val, max_val = _extract_chart_metrics(rows)
-    esc = lambda v: _html.escape(str(v or ""), quote=True)
+    esc = lambda v: _html.escape(str(v if v is not None else ""), quote=True)
     title = esc(board.get("title", "لوحة القيادة الحية"))
 
     add_inputs = "".join(
@@ -220,7 +284,7 @@ def live_board(bid: int):
         <table class='w-full text-right border-collapse'><thead><tr class='bg-slate-950 text-slate-300 text-xs uppercase'>{headers_html}<th class='p-3 border-b border-slate-800'>تحكم</th></tr></thead><tbody>{rows_html}</tbody></table>
       </div>
       <script>
-        const lbls = {json.dumps(labels, ensure_ascii=False)};
+        const lbls = {json.dumps(labels, ensure_ascii=False).replace(chr(60), chr(92) + "u003c")};
         const vals = {json.dumps(values)};
         new Chart(document.getElementById('kpiChart'), {{
           type: 'bar',
@@ -240,7 +304,7 @@ def live_board(bid: int):
 def export_board(bid: int):
     from openpyxl import Workbook
     record = _get_record(bid)
-    if not record or not record.get("lesson_learned"):
+    if not record or record.get("user_role") != "live_board" or not record.get("lesson_learned"):
         return "Not Found", 404
     try:
         board = json.loads(record["lesson_learned"])
@@ -249,9 +313,12 @@ def export_board(bid: int):
     wb = Workbook()
     ws = wb.active
     ws.sheet_view.rightToLeft = True
-    ws.append(board.get("cols", []))
-    for r in board.get("rows", []):
+    # منع تفسير النص المدخل من المستخدم كمعادلة في ملف التصدير.
+    for r in [board.get("cols", [])] + board.get("rows", []):
         ws.append(r)
+        for cell in ws[ws.max_row]:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -261,7 +328,7 @@ def export_board(bid: int):
 @app.route("/site/<int:sid>", methods=["GET", "POST"])
 def live_site(sid: int):
     record = _get_record(sid)
-    if not record:
+    if not record or record.get("user_role") != "live_site":
         return "<h2 dir='rtl'>⚠️ الصفحة غير موجودة</h2>", 404
 
     html_code = record.get("lesson_learned", "")
@@ -275,12 +342,15 @@ def live_site(sid: int):
         clean_html = updated.replace("```html", "").replace("```", "").strip()
         if any(tag in clean_html.lower() for tag in ("<html", "<body", "<div")):
             html_code = apply_saudi_governance("موقع", clean_html)
-            sb("PATCH", "self_learning_logs", {"lesson_learned": html_code}, q=f"?id=eq.{sid}")
+            saved = sb("PATCH", "self_learning_logs", {"lesson_learned": html_code}, q=f"?id=eq.{sid}")
+            if not saved:
+                return "تعذر حفظ تعديل الموقع", 503
     edit_bar = (
         "<div id='live-editor-bar' dir='rtl' style='position:fixed;bottom:12px;left:12px;right:12px;z-index:99999;"
         "background:rgba(15,23,42,0.95);border:1px solid #334155;padding:10px 14px;border-radius:14px;display:flex;gap:8px;align-items:center;"
         "box-shadow:0 10px 25px rgba(0,0,0,0.4);font-family:sans-serif;'>"
         "<form method='POST' style='display:flex;gap:8px;width:100%;margin:0;'>"
+        f"<input type='hidden' name='csrf' value='{_site_csrf(request.path)}'>"
         "<input name='edit_req' placeholder='اكتب أي تعديل على تصميم الموقع أو ألوانه ومحتواه ليتم تطبيقه فورا...' "
         "style='flex:1;padding:8px 12px;border-radius:8px;border:1px solid #475569;background:#020617;color:#fff;font-size:13px;' required>"
         "<button type='submit' style='background:#0284c7;color:#fff;border:none;padding:8px 16px;border-radius:8px;font-weight:bold;cursor:pointer;font-size:13px;'>⚡ تعديل</button>"
@@ -296,11 +366,12 @@ def kpi_dashboard():
     logs = sb("GET", "telemetry_kpis", q="?order=id.desc&limit=50") or []
     if not isinstance(logs, list):
         logs = []
+    esc = lambda v: _html.escape(str(v), quote=True)
     rows_html = "".join(
-        f"<tr class='border-b border-slate-800'><td class='p-2'>{r.get('unit_used','')}</td>"
-        f"<td class='p-2'>{r.get('deliverable_type','')}</td>"
-        f"<td class='p-2'>{r.get('response_time_sec','')}s</td>"
-        f"<td class='p-2'>{r.get('time_saved_min','')}m</td></tr>"
+        f"<tr class='border-b border-slate-800'><td class='p-2'>{esc(r.get('unit_used',''))}</td>"
+        f"<td class='p-2'>{esc(r.get('deliverable_type',''))}</td>"
+        f"<td class='p-2'>{esc(r.get('response_time_sec',''))}s</td>"
+        f"<td class='p-2'>{esc(r.get('time_saved_min',''))}m</td></tr>"
         for r in logs if isinstance(r, dict)
     )
     return (
@@ -313,9 +384,10 @@ def kpi_dashboard():
     )
 
 
+# 4. قائمة الخدمات والتحقق من الهوية
 HELP_MENU = (
-    "📌 *الخدمات والقدرات المتكاملة (58 قدرة تنفيذية وحاكمة):*\n\n"
-    "1️⃣ *مستندات Word وبحوث أكاديمية (حتى 40+ ورقة):* اكتب (تقرير وورد عن... أو بحث علمي شامل عن...)\n"
+    "📌 *الخدمات والقدرات المتكاملة:*\n\n"
+    "1️⃣ *مستندات Word وبحوث أكاديمية:* اكتب (تقرير وورد عن... أو بحث علمي شامل عن...)\n"
     "2️⃣ *تصدير PDF رسمي:* اكتب (تقرير pdf عن...)\n"
     "3️⃣ *لوحات قيادة Excel + معادلات ورسوم بيانية:* اكتب (لوحة إكسل لـ...)\n"
     "4️⃣ *عروض تقديمية PowerPoint بالصور:* اكتب (عرض بوربوينت عن...)\n"
@@ -341,18 +413,21 @@ def _match_phone(num_str: str, target_phone: str) -> bool:
     t_digits = _digits(target_phone)
     if not num_str or not t_digits:
         return False
-    return num_str == t_digits or (len(t_digits) >= 9 and num_str.endswith(t_digits[-9:]))
+    # توحيد الصيغة المحلية السعودية دون قبول تطابق آخر تسعة أرقام عشوائياً.
+    def normalize(n):
+        return "966" + n[1:] if len(n) == 10 and n.startswith("05") else n
+    return normalize(num_str) == normalize(t_digits)
 
 
 def _is_owner(cid: str, sender: str) -> bool:
-    s_num = _digits(sender)
-    c_num = _digits(cid)
-    if "@g.us" in cid:
-        return _match_phone(s_num, OWNER_PHONE)
-    return _match_phone(s_num, OWNER_PHONE) or _match_phone(c_num, OWNER_PHONE)
+    if str(sender).endswith("@lid"):
+        return bool(OWNER_LID and sender == OWNER_LID)
+    return _match_phone(_digits(sender), OWNER_PHONE)
 
 
 def _is_ahmed(sender: str) -> bool:
+    if str(sender).endswith("@lid"):
+        return bool(PARTNER_LID and sender == PARTNER_LID)
     return _match_phone(_digits(sender), AHMED_PHONE)
 
 
@@ -364,16 +439,17 @@ def _is_authorized(cid: str, sender: str) -> bool:
     if not cid:
         return False
     if _is_in_allowed_group(cid):
-        if "@lid" in str(sender):
-            return True
         return _is_owner(cid, sender) or _is_ahmed(sender)
     if "@g.us" not in cid:
         return _is_owner(cid, sender)
     return False
 
 
+# 5. توجيه الطلبات والأوامر الإدارية
 def _run_with_tip(fn, cid: str, task: str) -> None:
-    fn(cid, task)
+    result = fn(cid, task)
+    if result is False:
+        return
     send_msg(cid, "💡 *لتعديل هذا المخرج وإعادة إنتاجه فوراً وفق ملاحظتك، أرسل:*\n`تعديل: [اكتب التعديل المطلوب هنا]`")
 
 
@@ -441,6 +517,17 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
 
     LAST_TASK[cid] = clean
     low_clean = clean.lower()
+    # تقديم مسار المناقشة المخصص على الكلمات العامة مثل بحث وورد وبوربوينت.
+    if any(k in low_clean for k in ("عرض المناقشة", "مناقشة 3d", "عرض سينمائي", "عرض 3d", "حقيبة المناقشة")):
+        if not is_admin:
+            send_msg(cid, "هذا العرض الأكاديمي الخاص متاح للمالك فقط.")
+            return
+        from intelligence.presentation_agent import deliver_defense_package
+        try:
+            deliver_defense_package(cid)
+        except Exception:
+            send_msg(cid, "⚠️ تعذر إنشاء أو إرسال عرض المناقشة. راجع إعدادات الخادم.")
+        return
     if low_clean == "فحص_الرسم":
         from multimodal.quality_engine import render_architecture_diagram
 
@@ -451,7 +538,7 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
 
     explicit_doc = any(low_clean.startswith(p) for p in ("صمم", "انشئ", "أنشئ", "سوي", "اعمل", "اكتب تقرير", "ملف وورد", "تقرير وورد", "لوحة", "عرض"))
     if from_voice and not explicit_doc:
-        safe_run(run_task, cid, clean, user_tag, sname)
+        safe_run(run_task, cid, clean, "admin" if is_admin else "partner", sname)
         return
 
     if any(k in low_clean for k in ("تقرير وورد", "ملف وورد", "word", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة علمية", "تدريب تعاوني", "بحث بديل", "40 ورقة", "40 صفحة", "مشروع تخرج")):
@@ -473,18 +560,23 @@ def _dispatch_smart(cid: str, txt: str, sname: str, is_admin: bool = False, from
 
     matched_handler = next((handler for keys, handler in task_routes if any(k in low_clean for k in keys)), None)
     if matched_handler:
+        if not is_admin and any(k in low_clean for k in ("ارفع على قيت", "ارفع على جيت", "github", "قيت هب", "مستودع", "برمج تطبيق", "اكتب برنامج")):
+            send_msg(cid, "رفع المشاريع إلى حساب GitHub متاح للمالك فقط.")
+            return
         matched_handler(clean)
     else:
-        safe_run(run_task, cid, clean, user_tag, sname)
+        safe_run(run_task, cid, clean, "admin" if is_admin else "partner", sname)
 
 
+# 6. إنشاء الوسائط والمواقع والمشاريع
 def _send_generated_image(cid: str, task: str) -> None:
     send_msg(cid, "🎨 جاري رسم وتصميم الصورة بأعلى دقة...")
     img_bytes = ai_generate_image(task)
     if not img_bytes:
         send_msg(cid, "⚠️ تعذر توليد الصورة حالياً، يرجى المحاولة بوصف مختلف.")
         return
-    tmp_img = f"/tmp/design_{int(time.time())}.png"
+    fd, tmp_img = tempfile.mkstemp(prefix="design_", suffix=".png")
+    os.close(fd)
     try:
         with open(tmp_img, "wb") as f:
             f.write(img_bytes)
@@ -517,7 +609,10 @@ def _build_live_site(cid: str, task: str) -> None:
     clean_html = apply_saudi_governance(task, clean_html)
     saved = sb("POST", "self_learning_logs", {"user_role": "live_site", "lesson_learned": clean_html, "is_active": True})
     rec = next(iter(saved), {}) if isinstance(saved, list) else (saved or {})
-    sid = rec.get("id", 1) if isinstance(rec, dict) else 1
+    sid = rec.get("id") if isinstance(rec, dict) else None
+    if not sid:
+        send_msg(cid, "⚠️ تعذر حفظ الموقع؛ لم يتم إنشاء رابط صالح.")
+        return
     site_link = f"{RENDER_URL}/site/{sid}" if RENDER_URL else f"/site/{sid}"
     send_msg(cid, f"🌐 *تم تصميم وإطلاق الموقع بنجاح!*\n\n🔗 *رابط الموقع المباشر (مع أداة التعديل الفوري أسفل الصفحة):*\n{site_link}\n\n💡 يمكنك أيضا كتابة `تعديل: [وصف التعديل]` هنا في المحادثة لإعادة بنائه.")
 
@@ -531,7 +626,7 @@ def _push_to_github(cid: str, task: str) -> None:
     send_msg(cid, "📦 جاري تجهيز الملفات البرمجية ورفعها إلى حسابك في GitHub...")
     repo_name = f"project-{int(time.time())}"
     headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
-    r_repo = requests.post(f"{GITHUB_API}/user/repos", headers=headers, json={"name": repo_name, "private": False, "auto_init": True}, timeout=15)
+    r_repo = requests.post(f"{GITHUB_API}/user/repos", headers=headers, json={"name": repo_name, "private": True, "auto_init": True}, timeout=15)
     if r_repo.status_code not in (200, 201):
         send_msg(cid, f"⚠️ تعذر إنشاء المستودع في GitHub ({r_repo.status_code}).")
         return
@@ -540,16 +635,23 @@ def _push_to_github(cid: str, task: str) -> None:
     full_name, html_url = repo_info.get("full_name", ""), repo_info.get("html_url", "")
     code_content = ai_ask(task, "اكتب الكود البرمجي الكامل والاحترافي لهذا المشروع بدون مقدمات أو شرح:", mode="coding", use_cache=False) or ""
     b64_code = base64.b64encode(code_content.encode("utf-8")).decode("utf-8")
-    requests.put(f"{GITHUB_API}/repos/{full_name}/contents/index.html", headers=headers, json={"message": "Initial commit", "content": b64_code}, timeout=15)
+    if not full_name or not code_content.strip():
+        send_msg(cid, "⚠️ لم يكتمل إنشاء محتوى المشروع.")
+        return
+    uploaded = requests.put(f"{GITHUB_API}/repos/{full_name}/contents/index.html", headers=headers, json={"message": "Initial commit", "content": b64_code}, timeout=15)
+    if uploaded.status_code not in (200, 201):
+        send_msg(cid, "⚠️ تم إنشاء المستودع الخاص لكن تعذر رفع الملف.")
+        return
     send_msg(cid, f"✅ *تم إنشاء المستودع ورفع المشروع على GitHub بنجاح:*\n{html_url}")
 
 
+# 7. استقبال المرفقات والرسائل الصوتية
 BOT_PREFIXES = (
     "🔍", "⚙️", "🛡️", "📑", "🌐", "🚀", "💻", "⚠", "✅", "🤖", "📊", "📄", "📽️", "🎨",
     "👥", "💡", "🧠", "🎙", "📚", "🔄", "📌", "📦", "🛍️", "🏗️", "⚖️", "🧾", "🔬", "❌", "↩️", "👁️",
 )
 VALID_WEBHOOKS = {"incomingMessageReceived", "outgoingMessageReceived"}
-MEDIA_TYPES = {"audioMessage", "imageMessage", "documentMessage"}
+MEDIA_TYPES = {"audioMessage", "imageMessage", "documentMessage", "voiceMessage", "videoMessage", "stickerMessage"}
 EXPORT_KEYWORDS = ("وورد", "اكسل", "إكسل", "بوربوينت", "باور بي", "pdf", "تقرير", "لوحة", "لخص")
 PROJECT_REQ_TRIGGERS = ("متطلبات", "مشروع", "نفذ", "جهز", "اعتمد", "ابني", "صمم", "تخرج", "كاملة", "كامله")
 
@@ -568,7 +670,7 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
         send_msg(cid, "🛡️ تم حظر الطلب لمخالفته ضوابط الحماية والحوكمة.")
         return
 
-    if mime.startswith("audio/"):
+    if mime.startswith("audio/") or mdata.get("typeMessage") in ("audioMessage", "voiceMessage"):
         if transcript := transcribe_voice_note(dl_url):
             send_msg(cid, f"🎙 *تم تفريغ الرسالة الصوتية:*\n«{transcript}»")
             _dispatch_smart(cid, transcript, sname, is_admin, from_voice=True)
@@ -579,17 +681,30 @@ def _handle_media_message(cid: str, mdata: dict[str, Any], sname: str, is_admin:
     low_cap = caption.lower()
     if mime.startswith("image/") and low_cap.startswith(("احفظ شعار", "حفظ شعار")):
         import glob
-        import requests as _req
+        from multimodal.media_reader import _download_media
+        from PIL import Image
 
         logo_name = caption.split("شعار", 1)[-1].strip() or "شعار_رسمي"
-        resp_dl = _req.get(dl_url, timeout=15)
-        if resp_dl.status_code != 200 or not resp_dl.content:
-            send_msg(cid, "⚠️ تعذر تحميل صورة الشعار، يرجى إعادة الإرسال.")
+        if not is_admin:
+            send_msg(cid, "حفظ الشعارات المعتمدة متاح للمالك فقط.")
             return
-        b64_img = base64.b64encode(resp_dl.content).decode("utf-8")
+        try:
+            raw, _ = _download_media(dl_url, 15)
+            with Image.open(io.BytesIO(raw)) as img:
+                if img.width * img.height > 20000000:
+                    raise ValueError("صورة كبيرة")
+                buf = io.BytesIO()
+                img.convert("RGBA").save(buf, format="PNG")
+            b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
+        except Exception:
+            send_msg(cid, "⚠️ تعذر تحميل صورة الشعار أو التحقق منها.")
+            return
         safe_logo = f"logo_{int(time.time())}.png"
-        sb("POST", "self_learning_logs", {"task_type": "saved_logo", "user_role": f"logo:{logo_name}", "lesson_learned": f"data:image/png;base64,{b64_img}", "is_active": True})
-        gh_status = "⚠️ (مؤقت - أضف GITHUB_TOKEN للحفظ الدائم)"
+        saved_logo = sb("POST", "self_learning_logs", {"task_type": "saved_logo", "user_role": f"logo:{logo_name}", "lesson_learned": f"data:image/png;base64,{b64_img}", "is_active": True})
+        if not saved_logo:
+            send_msg(cid, "⚠️ تعذر حفظ الشعار في قاعدة البيانات.")
+            return
+        gh_status = "محفوظ في قاعدة البيانات"
         if GITHUB_TOKEN:
             import requests as _gh
 
@@ -630,6 +745,7 @@ def _process_text_async(cid: str, txt: str, sname: str, is_admin: bool) -> None:
     _dispatch_smart(cid, txt, sname, is_admin=is_admin)
 
 
+# 8. نقاط استقبال الطلبات وفحص صحة الخادم
 @app.route("/", methods=["GET"])
 @app.route("/health", methods=["GET"])
 def health_check():
@@ -640,21 +756,25 @@ def health_check():
 @app.route("/whatsapp-webhook", methods=["POST"])
 @app.route("/webhook", methods=["POST"])
 def green_api_webhook():
+    if WEBHOOK_TOKEN and not hmac.compare_digest(request.headers.get("Authorization", "").encode(), ("Bearer " + WEBHOOK_TOKEN).encode()):
+        return jsonify({"status": "invalid_token"}), 401
     _ensure_scheduler()
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"status": "invalid_payload"}), 400
     wh_type = body.get("typeWebhook", "")
 
     if wh_type not in VALID_WEBHOOKS:
         return jsonify({"status": "ignored_event"}), 200
 
-    mid = body.get("idMessage", "")
-    if _mark_seen(mid):
-        return jsonify({"status": "duplicate"}), 200
+    mid = str(body.get("idMessage") or "")[:256]
 
     sender_data = body.get("senderData") or {}
-    cid = sender_data.get("chatId", "")
-    sender = sender_data.get("sender", "")
-    sname = sender_data.get("senderName", "User")
+    if not isinstance(sender_data, dict):
+        return jsonify({"status": "invalid_sender"}), 400
+    cid = str(sender_data.get("chatId") or "")
+    sender = str(sender_data.get("sender") or "")
+    sname = str(sender_data.get("senderName") or "User")[:120]
 
     # حظر أي رسالة صادرة في محادثات خاصة مع الآخرين (يسمح فقط بمحادثتك مع نفسك أو القروب المعتمد)
     if wh_type == "outgoingMessageReceived":
@@ -668,19 +788,27 @@ def green_api_webhook():
         return jsonify({"status": "unauthorized"}), 200
 
     mdata = body.get("messageData") or {}
+    if not isinstance(mdata, dict):
+        return jsonify({"status": "invalid_message"}), 400
     mtype = mdata.get("typeMessage", "")
-    is_admin = _is_owner(cid, sender) or ("@lid" in str(sender) and _is_in_allowed_group(cid))
+    is_admin = _is_owner(cid, sender)
 
     if mtype in MEDIA_TYPES:
-        EXECUTOR.submit(safe_run, _handle_media_message, cid, mdata, sname, is_admin)
-        return jsonify({"status": "media_queued"}), 200
+        status = _queue_message(mid, _handle_media_message, cid, mdata, sname, is_admin)
+        return jsonify({"status": "media_queued" if status == "queued" else status}), 503 if status == "busy" else 200
 
+    for key in ("textMessageData", "extendedTextMessageData", "quotedMessage"):
+        if not isinstance(mdata.get(key), dict):
+            mdata[key] = {}
     txt = (
         (mdata.get("textMessageData") or {}).get("textMessage")
         or (mdata.get("extendedTextMessageData") or {}).get("text")
         or (mdata.get("quotedMessage") or {}).get("textMessage")
         or ""
-    ).strip()
+    )
+    if not isinstance(txt, str):
+        return jsonify({"status": "invalid_text"}), 400
+    txt = txt.strip()
 
     if not txt:
         return jsonify({"status": "empty_text"}), 200
@@ -688,8 +816,8 @@ def green_api_webhook():
     if txt.startswith(BOT_PREFIXES):
         return jsonify({"status": "bot_self_message"}), 200
 
-    EXECUTOR.submit(safe_run, _process_text_async, cid, txt, sname, is_admin)
-    return jsonify({"status": "queued"}), 200
+    status = _queue_message(mid, _process_text_async, cid, txt, sname, is_admin)
+    return jsonify({"status": status}), 503 if status == "busy" else 200
 
 
 if __name__ == "__main__":

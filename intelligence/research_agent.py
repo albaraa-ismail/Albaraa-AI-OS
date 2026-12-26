@@ -2,6 +2,8 @@
 """محرك البحث والاستقصاء في منظومة البراء: جمع الأدلة وبناء المحتوى العلمي والتقني."""
 
 import json
+import html
+from datetime import date
 import ipaddress
 import logging
 import socket
@@ -218,59 +220,119 @@ class ResearchAgent:
                 continue
         return "📈 [آخر بيانات الأسواق المتاحة]:\n" + "\n".join(lines) if lines else ""
 
-    # جمع بيانات الأوراق من المزودين العلميين دون اختلاق تاريخ أو مؤلف.
+    # ==================== ٤-١. اختيار المصادر العلمية وتوثيق بياناتها ====================
+    @staticmethod
+    def _academic_terms(text: str) -> set[str]:
+        stop = {"the", "and", "for", "with", "from", "using", "based", "study", "research",
+                "design", "application", "system", "systems", "artificial", "intelligence",
+                "analysis", "approach", "paper", "academic", "about", "into", "model", "models"}
+        normalized = re.sub(r"\bmulti[- ]?agents?\b", "multiagent", text.casefold())
+        words = re.findall(r"[a-zA-Z]{3,}", normalized)
+        return {w[:-1] if w.endswith("s") and len(w) > 4 else w for w in words if w not in stop}
+
+    @staticmethod
+    def _academic_topic(query: str) -> str:
+        # العنوان المقتبس أولى من تعليمات التنسيق والتسليم الطويلة.
+        quoted = re.search(r"«([^»]{8,500})»", query)
+        return (quoted.group(1) if quoted else query).strip()
+
+    def _academic_query(self, query: str) -> str:
+        topic = self._academic_topic(query)
+        raw = ai_ask(topic, "استخرج عبارة بحث إنجليزية محددة لموضوع الدراسة فقط، من 3 إلى 10 كلمات، دون تعليمات التنسيق أو أسماء الطالب أو الجهة. أرجع العبارة فقط.", mode="fast") or ""
+        raw = raw.strip().strip('"')
+        if (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 -]{2,150}", raw)
+                and 3 <= len(raw.split()) <= 10
+                and not re.search(r"\b(?:sorry|cannot|unable|error|unavailable|request|apologize)\b", raw, re.I)):
+            return raw
+        # لا نستبدل الموضوع بعبارة عامة غير ذات صلة عند تعذر الترجمة.
+        return topic
+
+    @classmethod
+    def _select_academic_papers(cls, papers: list[dict[str, str]], query: str, limit: int) -> list[dict[str, str]]:
+        terms = set() if re.search(r"[\u0600-\u06ff]", query) else cls._academic_terms(query)
+        ranked = []
+        for paper in papers:
+            title = html.unescape(str(paper.get("title") or "")).strip()
+            authors = html.unescape(str(paper.get("authors") or "")).strip()
+            year = str(paper.get("year") or "")
+            url = str(paper.get("url") or "").strip()
+            abstract = html.unescape(str(paper.get("abstract") or "")).strip()
+            try:
+                parsed = urlsplit(url)
+                valid_url = parsed.scheme in ("http", "https") and bool(parsed.hostname) and not parsed.username and not parsed.password
+            except ValueError:
+                valid_url = False
+            if not (title and authors and re.fullmatch(r"[0-9]{4}", year) and 1500 <= int(year) <= date.today().year and valid_url):
+                continue
+            title_hits = terms & cls._academic_terms(title)
+            all_hits = terms & cls._academic_terms(title + " " + abstract)
+            # مرشح معجمي محافظ، لا يمثل تحكيماً علمياً أو تحققاً من صحة الادعاءات.
+            if terms and (not title_hits or len(all_hits) < min(2, len(terms))):
+                continue
+            score = 3 * len(title_hits) + len(all_hits)
+            normalized = dict(paper, title=title, authors=authors, year=year, url=url, abstract=abstract)
+            ranked.append((score, normalized))
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        seen_titles, seen_urls, selected = set(), set(), []
+        for _, paper in ranked:
+            key = re.sub(r"[^\w]+", "", paper["title"].casefold())
+            url_key = paper["url"].rstrip("/").casefold()
+            if key in seen_titles or url_key in seen_urls:
+                continue
+            seen_titles.add(key)
+            seen_urls.add(url_key)
+            selected.append(paper)
+            if len(selected) >= limit:
+                break
+        return selected
 
     def _fetch_academic_papers(self, query: str, limit_per_source: int = 6) -> list[dict[str, str]]:
+        if not query.strip():
+            return []
+        limit_per_source = max(1, min(12, int(limit_per_source)))
         papers: list[dict[str, str]] = []
-        en_q = ai_ask(
-            query,
-            "استخرج أربعاً إلى ست كلمات بحث أكاديمية بالإنجليزية فقط، دون علامات ترقيم.",
-            mode="fast",
-        ) or ""
-        en_q = re.sub(r"[^a-zA-Z0-9\s]", "", en_q).strip() or query.strip()
-
+        en_q = self._academic_query(query)
         if arxiv is not None:
             try:
-                client = arxiv.Client()
+                client = arxiv.Client(page_size=limit_per_source, num_retries=1)
                 search = arxiv.Search(query=en_q, max_results=limit_per_source, sort_by=arxiv.SortCriterion.Relevance)
                 for r in client.results(search):
-                    yr = str(r.published.year) if r.published else "دون تاريخ"
-                    authors = ", ".join(a.name for a in (r.authors or [])[:3]) or "مؤلف غير متاح"
                     papers.append({
-                        "source": "ArXiv",
-                        "title": r.title.strip(),
-                        "authors": authors,
-                        "year": yr,
-                        "url": r.entry_id or "",
+                        "source": "arXiv (preprint)", "title": r.title.strip(),
+                        "authors": ", ".join(a.name for a in (r.authors or []) if a.name),
+                        "year": str(r.published.year) if r.published else "", "url": r.entry_id or "",
                         "abstract": (r.summary or "").replace("\n", " ").strip()[:2500],
+                        "venue": "arXiv", "review_status": "preprint",
                     })
-            except Exception:
-                pass
+            except Exception as exc:
+                LOG.warning("تعذر استرجاع arXiv: %s", type(exc).__name__)
         if SemanticScholar is not None:
             try:
                 sch = SemanticScholar(timeout=10)
-                results = sch.search_paper(en_q, limit=limit_per_source)
+                results = sch.search_paper(en_q, limit=limit_per_source,
+                    fields=["title", "authors", "year", "url", "abstract", "venue", "externalIds"])
                 for item in results:
-                    if item.title and item.year:
-                        authors = ", ".join(a.name for a in (item.authors or [])[:3] if getattr(a, "name", None)) or "مؤلف غير متاح"
-                        papers.append({
-                            "source": "SemanticScholar",
-                            "title": item.title.strip(),
-                            "authors": authors,
-                            "year": str(item.year),
-                            "url": item.url or "",
-                            "abstract": (item.abstract or "").replace("\n", " ").strip()[:2500],
-                        })
-            except Exception:
-                pass
+                    ids = getattr(item, "externalIds", None) or {}
+                    doi = ids.get("DOI") if isinstance(ids, dict) else None
+                    url = f"https://doi.org/{doi}" if isinstance(doi, str) and re.fullmatch(r"10\.\d{4,9}/[^\s]+", doi) else (item.url or "")
+                    papers.append({
+                        "source": "SemanticScholar", "title": item.title or "",
+                        "authors": ", ".join(a.name for a in (item.authors or []) if getattr(a, "name", None)),
+                        "year": str(item.year or ""), "url": url,
+                        "abstract": (item.abstract or "").replace("\n", " ").strip()[:2500],
+                        "venue": getattr(item, "venue", None) or "", "review_status": "unverified",
+                    })
+            except Exception as exc:
+                LOG.warning("تعذر استرجاع Semantic Scholar: %s", type(exc).__name__)
+        return self._select_academic_papers(papers, en_q, 2 * limit_per_source)
 
-        # إزالة التكرار واستبعاد السجلات التي لا تحمل رابطاً أو عنواناً.
-        unique = {}
-        for paper in papers:
-            if paper["title"] and urlsplit(paper["url"]).scheme in ("http", "https"):
-                key = " ".join(paper["title"].casefold().split())
-                unique.setdefault(key, paper)
-        return list(unique.values())
+    # صياغة مرجع من بيانات المزود دون اختراع اسم مجلة أو حالة تحكيم.
+    @staticmethod
+    def format_academic_reference(paper: dict[str, str]) -> str:
+        venue = paper.get("venue") or ""
+        publication = " [مسودة غير محكّمة بالضرورة]" if paper.get("review_status") == "preprint" else ""
+        return f"{paper['authors']} ({paper['year']}). {paper['title']}.{publication} {venue + '. ' if venue else ''}{paper['url']}"
+
     # قراءة عدد محدود من الصفحات بالتوازي.
     def _enrich_sources(self, sources: list[dict[str, str]], top_n: int = 4) -> list[dict[str, str]]:
         if not sources or top_n <= 0:
@@ -294,7 +356,7 @@ class ResearchAgent:
         project_research = "albaraa" in topic.casefold()
         papers = self._fetch_academic_papers(topic, limit_per_source=6)
         refs_context = "\n\n".join(
-            f"[{i}] ({p['authors']}, {p['year']}) - {p['title']}\nالرابط: {p['url']}\nالملخص العلمي الكامل: {p['abstract']}"
+            f"[{i}] ({p['authors']}, {p['year']}) - {p['title']}\nالرابط: {p['url']}\nالملخص المسترجع (ليس النص الكامل): {p['abstract']}"
             for i, p in enumerate(papers, 1)
         )
 
@@ -350,20 +412,24 @@ class ResearchAgent:
                     f"الفصل الحالي: {ch_name}\n"
                     f"المبحث المطلوب كتابته الآن بالتفصيل الأكاديمي المعمق (800 إلى 1000 كلمة): {sec_name}\n\n"
                     f"المراجع العلمية المتاحة (استخدمها حصراً في التوثيق بصيغة (المؤلف، السنة)):\n{refs_context or 'لا توجد مراجع مسترجعة'}\n"
-                    "لا تدّع تنفيذ تجربة أو قياساً دون بيانات أصلية. اذكر حدود الأدلة."
+                    "لا تدّع تنفيذ تجربة أو قياساً دون بيانات أصلية. اذكر حدود الأدلة. لا تضف مراجع خارج السجلات المسترجعة، ولا تدّع قراءة النص الكامل من الملخص وحده."
                 )
                 sec_text = ai_ask(
                     sec_prompt,
                     section_sys,
                     temperature=0.3,
-                    mode="arabic",
+                    mode="office", use_cache=False,
                 ) or ""
-                if not sec_text.strip():
+                from multimodal.quality_engine import validate_section_content
+                verdict = validate_section_content(sec_name, sec_text, min_words=120)
+                if not verdict["passed"]:
+                    # لا نمرر الرد المرفوض ولا نحاول تجاوز رفض المزود.
                     sec_text = "لم يكتمل توليد هذا المبحث؛ يلزم إعادة المحاولة والمراجعة."
+                    LOG.warning("مبحث غير مكتمل في مسودة البحث: %s", verdict["issues"])
                 block = f"### {sec_name}\n\n{sec_text}\n"
                 full_sections.append(block)
                 # لا تحفظ نصوص الأبحاث تلقائياً في سجل التعلم العام؛ الحفظ اختياري بمعرف مشروع.
-                if project_id:
+                if project_id and verdict["passed"]:
                     try:
                         sb("POST", "self_learning_logs", {
                             "user_role": f"thesis_chunk:{pid}",
@@ -376,10 +442,10 @@ class ResearchAgent:
 
         if papers:
             apa_list = "\n".join(
-                f"{i}. {p['authors']} ({p['year']}). *{p['title']}*. {p['source']}. {p['url']}"
+                f"{i}. {self.format_academic_reference(p)}"
                 for i, p in enumerate(papers, 1)
             )
-            full_sections.append(f"\n## قائمة المراجع العلمية (APA)\n\n{apa_list}")
+            full_sections.append(f"\n## قائمة المراجع المسترجعة (تحتاج تدقيق APA 7 والتحقق من النصوص الأصلية)\n\n{apa_list}")
 
         full_sections.append("\nملاحظة مراجعة: عدد الصفحات الفعلي والتنسيق والفهرس والتحقق من المراجع تتطلب فحص ملف Word النهائي.")
         return "\n".join(full_sections)

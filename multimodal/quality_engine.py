@@ -1,10 +1,22 @@
+# -*- coding: utf-8 -*-
+"""محرك جودة المخرجات والرسوم المرجعية؛ الفحص النصي لا يعادل اعتماداً علمياً."""
+
+# ١. المكتبات والإعدادات المشتركة
 import os
 import re
+import logging
+import math
+import tempfile
+import unicodedata
+from decimal import Decimal
 from typing import Any
 
 from core.config import APPROVED_KPIS, FORBIDDEN_TYPOS_AND_CLICHES
 
 
+LOG = logging.getLogger(__name__)
+
+# ٢. الخطوط العربية واتجاه النص في الرسوم
 def get_arabic_font_prop() -> Any:
     """يحمل الخط العربي المحلي من مجلد assets لمنع تقطع الحروف أو ظهور مربعات."""
     from matplotlib import font_manager
@@ -34,7 +46,7 @@ def get_arabic_font_prop() -> Any:
 
 
 def format_arabic_plot_text(text: str) -> str:
-    """يربط الحروف العربية (Reshape) دون عكس اتجاهها لمنع الانقلاب في Matplotlib."""
+    """يربط الحروف ويطبق ترتيب العرض البصري للنص العربي في Matplotlib."""
     s = str(text or "").strip()
     if not s or not re.search(r"[\u0600-\u06FF]", s):
         return s
@@ -48,11 +60,14 @@ def format_arabic_plot_text(text: str) -> str:
                 "RIAL SIGN": True,
             }
         )
-        return reshaper.reshape(s)
+        from bidi.algorithm import get_display
+        return get_display(reshaper.reshape(s))
     except Exception:
+        LOG.warning("تعذر تجهيز اتجاه النص العربي في الرسم.")
         return s
 
 
+# ٣. عقد المؤشرات المرجعية المشتركة
 def build_unified_contract(title: str = "", msg: str = "") -> dict[str, Any]:
     """يبني عقد الأرقام والمؤشرات الموحد مباشرة من ثوابت config.py لمنع أي تضارب."""
     full_labels = {
@@ -66,6 +81,8 @@ def build_unified_contract(title: str = "", msg: str = "") -> dict[str, Any]:
     metrics = []
     for key, data in APPROVED_KPIS.items():
         pct_val = float(str(data["improvement"]).replace("%", "").strip())
+        if not math.isfinite(pct_val) or pct_val < 0:
+            raise ValueError(f"نسبة تحسن غير صالحة: {key}")
         metrics.append({
             "key": key,
             "label": full_labels.get(key, data["label"]),
@@ -76,7 +93,7 @@ def build_unified_contract(title: str = "", msg: str = "") -> dict[str, Any]:
         })
 
     lines = [
-        "عقد الأرقام والمؤشرات الموحد (يُمنع مخالفة هذه الأرقام أو اختراع نسب بديلة في أي فصل):",
+        "عقد المؤشرات كما وردت في دراسة الحالة؛ ليست قياسات حية أو نتائج تحقق مستقل. لا تغيّرها دون دليل:",
     ]
     for m in metrics:
         lines.append(
@@ -86,10 +103,32 @@ def build_unified_contract(title: str = "", msg: str = "") -> dict[str, Any]:
     return {
         "title": title,
         "metrics": metrics,
+        "independently_verified": False,
         "prompt_block": "\n".join(lines),
     }
 
 
+# ٤. حفظ الرسوم والتحقق من سلامة الملف قبل استبداله
+def _save_plot(fig: Any, out_path: str, **kwargs: Any) -> str:
+    directory = os.path.dirname(out_path)
+    os.makedirs(directory, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(suffix=".png", dir=directory)
+    os.close(fd)
+    try:
+        fig.savefig(temporary, format="png", **kwargs)
+        from PIL import Image
+        with Image.open(temporary) as image:
+            image.verify()
+        if os.path.getsize(temporary) <= 1000:
+            raise ValueError("حجم الرسم غير كافٍ.")
+        os.replace(temporary, out_path)
+        return out_path
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+# ٥. مخطط الطبقات الست للمنظومة
 def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
     """يرسم مخطط البنية المعمارية ثلاثي الأبعاد للطبقات الست لمنظومة Albaraa-AI-OS."""
     import matplotlib
@@ -266,16 +305,16 @@ def render_architecture_diagram(filename: str = "arch_diagram.png") -> str:
 
             y_top -= 1.12
 
-        os.makedirs(os.path.dirname(out_path), exist_ok=True)
-        fig.savefig(out_path, dpi=240, bbox_inches="tight", facecolor="#F8FAFC")
-        return out_path if os.path.exists(out_path) and os.path.getsize(out_path) > 1000 else ""
-    except Exception:
+        return _save_plot(fig, out_path, dpi=240, bbox_inches="tight", facecolor="#F8FAFC")
+    except Exception as exc:
+        LOG.warning("تعذر إنشاء الرسم: %s", type(exc).__name__)
         return ""
     finally:
         if fig is not None:
             plt.close(fig)
-        plt.close("all")
 
+
+# ٦. مخطط مؤشرات الأداء المبلغ عنها في البحث
 def render_kpi_benchmark_chart(filename: str = "kpi_benchmark.png") -> str:
     """يرسم مخطط مؤشرات الأداء ونسبة التحسن (%) مع ضبط الهوامش لمنع قصّ العناوين السفلية."""
     import matplotlib
@@ -341,7 +380,7 @@ def render_kpi_benchmark_chart(filename: str = "kpi_benchmark.png") -> str:
             )
 
         ax.set_xlim(-0.6, len(labels) - 0.4)
-        ax.set_ylim(0, 114)
+        ax.set_ylim(0, max(114, max(values, default=0) * 1.15))
         ax.set_xticks(x_positions)
         ax.set_xticklabels(labels, fontproperties=font_prop, fontsize=10.5, color="#0F172A")
         ax.tick_params(axis="x", pad=10)
@@ -352,7 +391,7 @@ def render_kpi_benchmark_chart(filename: str = "kpi_benchmark.png") -> str:
             color="#1E293B",
         )
         ax.set_title(
-            format_arabic_plot_text("مؤشرات الأداء ونسبة التحسن (%) — منظومة Albaraa-AI-OS"),
+            format_arabic_plot_text("نسب التحسن الواردة في الدراسة (%) — Albaraa-AI-OS"),
             fontproperties=font_prop,
             fontsize=14,
             color="#0B192C",
@@ -367,23 +406,23 @@ def render_kpi_benchmark_chart(filename: str = "kpi_benchmark.png") -> str:
         ax.spines["bottom"].set_linewidth(1.2)
 
         plt.subplots_adjust(bottom=0.18, top=0.86, left=0.10, right=0.96)
-        os.makedirs(os.path.dirname(out_path), exist_ok=True)
-        fig.savefig(out_path, dpi=240, bbox_inches="tight", pad_inches=0.25, facecolor="#F8FAFC")
-        return out_path if os.path.exists(out_path) and os.path.getsize(out_path) > 1000 else ""
-    except Exception:
+        return _save_plot(fig, out_path, dpi=240, bbox_inches="tight", pad_inches=0.25, facecolor="#F8FAFC")
+    except Exception as exc:
+        LOG.warning("تعذر إنشاء الرسم: %s", type(exc).__name__)
         return ""
     finally:
         if fig is not None:
             plt.close(fig)
-        plt.close("all")
 
 
+
+# ٧. رصد الفقرات التي تحتاج مراجعة بشرية
 def detect_truncated_paragraphs(text: str) -> list[str]:
     """يكتشف أي فقرة نصية مبتورة لا تنتهي بعلامة ترقيم ختامية سليمة."""
     if not text:
         return []
     truncated: list[str] = []
-    valid_endings = (".", "!", "؟", ":", ")", "»", '"', "'")
+    valid_endings = (".", "!", "؟", "?", "…", ":", ")", "»", '"', "'")
     for raw_line in text.splitlines():
         line = raw_line.strip()
         # تجاهل العناوين القصيرة والجداول والرموز
@@ -394,67 +433,108 @@ def detect_truncated_paragraphs(text: str) -> list[str]:
     return truncated
 
 
+# ٨. تصحيح لغوي محافظ دون تغيير الأرقام أو الروابط أو الأكواد
+_PROTECTED = re.compile(r"```[\s\S]*?(?:```|$)|`[^`\n]*`|https?://[^\s<>]+|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
+
+
 def auto_repair_text(text: str) -> str:
-    """يصحح الأرقام الخاطئة والحروف الدخيلة وعبارات الذكاء الاصطناعي تلقائياً."""
-    from multimodal.arabic_nlp import polish_human_style
+    """يطبق التصحيحات المعجمية الآمنة فقط؛ لا يعيد كتابة نتائج البحث."""
+    if not text:
+        return text
+    def repair(part: str) -> str:
+        for bad, good in FORBIDDEN_TYPOS_AND_CLICHES.items():
+            if not bad or not good or any(c.isdigit() for c in bad + good):
+                continue
+            part = re.sub(r"(?<!\w)" + re.escape(bad) + r"(?!\w)", lambda _: good, part)
+        return part
+    pieces = []
+    cursor = 0
+    for match in _PROTECTED.finditer(text):
+        pieces.extend((repair(text[cursor:match.start()]), match.group()))
+        cursor = match.end()
+    pieces.append(repair(text[cursor:]))
+    return "".join(pieces)
 
-    repaired = polish_human_style(text, academic_trainee_tone=True)
-    for bad, good in FORBIDDEN_TYPOS_AND_CLICHES.items():
-        repaired = repaired.replace(bad, good)
-    return repaired
+
+# ٩. توحيد النص والأرقام لأغراض المقارنة فقط
+_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫٪", "01234567890123456789.%")
+_NUMBER = re.compile(r"(?<![\w.])([+-]?\d+(?:\.\d+)?)(?:[ \t]*(%))?(?![\w.])")
 
 
-def validate_research_document(full_text: str) -> dict[str, Any]:
-    """بوابة الفحص النهائي لضمان مطابقة البحث بنسبة 100% قبل التصدير والعرض التقديمي."""
-    cleaned_text = auto_repair_text(full_text)
+def _normalized(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text).translate(_DIGITS)
+    text = re.sub(r"[\u064b-\u065f\u0670\u0640\u200e\u200f]", "", text)
+    return re.sub(r"\s+", " ", text.translate(str.maketrans("أإآى", "اااي"))).strip()
+
+
+def _numeric_tokens(text: str) -> set[tuple[Decimal, bool]]:
+    return {(Decimal(m.group(1)), bool(m.group(2))) for m in _NUMBER.finditer(text.translate(_DIGITS))}
+
+
+# ١٠. بوابة الفحص النصي؛ لا تعتمد البحث أو تعدّل مصدره تلقائياً
+def validate_research_document(full_text: str, *, profile: str = "albaraa") -> dict[str, Any]:
+    """يحافظ على مفاتيح النتيجة القديمة ويبين حدود الفحص بوضوح.
+
+    ملف المشروع هو الوضع الافتراضي للتوافق؛ للأبحاث العامة استخدم profile='general'.
+    وجود رقم أو عنوان لا يثبت صحة القياس أو وجود فصل كامل أو مرجع موثوق.
+    """
+    if profile not in ("albaraa", "general"):
+        raise ValueError("نوع فحص البحث غير معروف.")
+    if not isinstance(full_text, str):
+        raise TypeError("محتوى البحث يجب أن يكون نصاً.")
     issues: list[str] = []
+    warnings: list[str] = []
+    checks: dict[str, bool] = {}
+    normalized = _normalized(full_text)
+    tokens = _numeric_tokens(full_text)
 
-    # 1. التحقق من وجود النسب الخمس المعتمدة
-    required_numbers = ["180", "12", "93.3%", "68.0%", "96.0%", "41.2%", "10.5%", "89.5%", "72.0%", "98.5%", "36.8%", "85.0%", "99.8%", "17.4%"]
-    for num in required_numbers:
-        if num not in cleaned_text:
-            issues.append(f"نقص المؤشر الرقمي المعتمد: {num}")
+    def check(key: str, ok: bool, message: str) -> None:
+        checks[key] = bool(ok)
+        if not ok:
+            issues.append(message)
 
-    # 2. التحقق من خلو النص من الأرقام الخاطئة (مثل 100.5%)
-    if "100.5%" in cleaned_text:
-        issues.append("تم رصد الرقم الخاطئ 100.5% بدلاً من 10.5%")
-
-    # 3. التحقق من عدم وجود فقرات مبتورة
-    truncated = detect_truncated_paragraphs(cleaned_text)
+    check("nonempty", bool(normalized), "محتوى البحث فارغ.")
+    check("encoding", not bool(re.search(r"(?:[ØÙ][\u0080-\u00bf])|\ufffd", full_text)), "رصد علامات محتملة لتشوه ترميز النص.")
+    if profile == "albaraa":
+        # استمد القيم من الإعدادات المشتركة بدلاً من تكرار الأرقام في الكود.
+        for key, data in APPROVED_KPIS.items():
+            for field in ("before", "after", "improvement"):
+                expected = _numeric_tokens(str(data[field]))
+                check(f"{key}.{field}", bool(expected) and expected <= tokens,
+                      f"لم تظهر القيمة المرجعية للمؤشر {data['label']} ({field}): {data[field]}")
+        check("unexpected_100_5", (Decimal("100.5"), True) not in tokens,
+              "ظهرت نسبة 100.5%؛ راجع سياقها ولا تستبدلها آلياً.")
+        sections = {
+            "dedication": ("الإهداء",), "cv": ("السيرة الذاتية",),
+            "thanks": ("شكر وتقدير", "الشكر والتقدير"), "toc": ("فهرس المحتويات",),
+            "abstract": ("ملخص البحث",), "chapter1": ("الفصل الأول",),
+            "intro": ("مقدمة البحث",), "problem": ("مشكلة البحث",),
+            "importance": ("أهمية البحث",), "objectives": ("أهداف البحث",),
+            "chapter2": ("الفصل الثاني",), "theory": ("متن الموضوع",),
+            "sample": ("دراسة عينة",), "chapter3": ("الفصل الثالث",),
+            "comparison": ("مقارنة بين الدراسة النظرية والجوانب العملية", "مقارنة الدراسة النظرية والجوانب العملية"),
+            "results": ("النتائج",), "recommendations": ("التوصيات",),
+            "conclusion": ("الخاتمة", "خاتمة البحث"), "references": ("المراجع",),
+            "appendices": ("الملاحق",), "date": ("1448/07/19",),
+        }
+        for key, alternatives in sections.items():
+            check(key, any(_normalized(x) in normalized for x in alternatives),
+                  f"لم يظهر مؤشر القسم أو البيان: {alternatives[0]}")
+    truncated = detect_truncated_paragraphs(full_text)
     if truncated:
-        issues.append(f"تم رصد {len(truncated)} فقرة مبتورة النهاية تحتاج لإكمال")
-
-    # 4. التحقق من وجود المكونات الأساسية للبحث
-    required_markers = [
-        "الإهداء",
-        "شكر وتقدير",
-        "فهرس المحتويات",
-        "ملخص البحث",
-        "الفصل الأول",
-        "الفصل الثاني",
-        "الفصل الثالث",
-        "المراجع",
-        "الملاحق",
-        "1448/07/19هـ",
-    ]
-    for marker in required_markers:
-        if marker not in cleaned_text:
-            issues.append(f"قسم أساسي مفقود: {marker}")
-
-    # تقدير عدد الصفحات (بمعدل ~260 كلمة لكل صفحة A4 بخط Traditional Arabic مقاس 14)
-    word_count = len(cleaned_text.split())
-    estimated_pages = max(1, round(word_count / 260))
-
-    total_checks = len(required_numbers) + len(required_markers) + 2
-    passed_checks = max(0, total_checks - len(issues))
-    score = round((passed_checks / total_checks) * 100.0, 2)
-
+        warnings.append(f"رصد {len(truncated)} سطراً قد يحتاج مراجعة نهايته؛ قد يكون عنواناً أو سطراً ملتفاً.")
+    cleaned_text = auto_repair_text(full_text)
+    if cleaned_text != full_text:
+        warnings.append("توجد اقتراحات تصحيح لغوي في cleaned_text؛ النص الأصلي لم يتغير.")
+    word_count = len(full_text.split())
+    estimated_pages = math.ceil(word_count / 260) if word_count else 0
+    score = round(100 * sum(checks.values()) / len(checks), 2)
     return {
-        "passed": len(issues) == 0,
-        "quality_score": score,
-        "word_count": word_count,
-        "estimated_pages": estimated_pages,
-        "issues": issues,
-        "truncated_samples": truncated[:3],
-        "cleaned_text": cleaned_text,
+        "passed": not issues, "quality_score": score, "word_count": word_count,
+        "estimated_pages": estimated_pages, "issues": issues,
+        "truncated_samples": truncated[:3], "cleaned_text": cleaned_text,
+        "checks": checks, "warnings": warnings, "profile": profile,
+        "scope": "فحص مؤشرات نصية فقط؛ لا يثبت صحة المراجع أو النتائج أو اكتمال الأقسام.",
+        "page_count_verified": False, "references_verified": False,
+        "ready_for_presentation": False,
     }

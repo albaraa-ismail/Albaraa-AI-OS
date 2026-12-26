@@ -1,9 +1,12 @@
-import gc
+# -*- coding: utf-8 -*-
+# محرك الخدمات الاحترافية وتسليم الملفات والتقارير
 import os
 import re
-import uuid
 import base64
 import struct
+import tempfile
+import mimetypes
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 import pendulum
 from docx import Document
@@ -22,52 +25,61 @@ from security.safe_guard import apply_saudi_governance
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
+# ============================================================
+# ١. تسليم الملفات والتحقق من قبول طلب الإرسال
+# ============================================================
 def send_file(cid: str, file_path: str, filename: str, mime: str = DOCX_MIME, caption: str = "") -> bool:
-    instances = get_green_instances()
-    if not (instances and cid and os.path.exists(file_path)):
+    # نحافظ على واجهة الدالة المستخدمة في محركات المستندات والعروض.
+    if not cid or not os.path.isfile(file_path) or os.path.getsize(file_path) == 0:
         return False
-
+    instances = get_green_instances()
+    if not instances:
+        return False
     chat_id = cid if "@" in cid else f"{cid}@c.us"
-    base = GREEN_BASE.rstrip("/")
-
+    filename = os.path.basename(filename.replace("\\", "/")) or "Document"
+    if mime == DOCX_MIME and not filename.lower().endswith(".docx"):
+        mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    base = GREEN_BASE.rstrip("/").split("/waInstance")[0]
     for gid, gtok in instances:
         tag = f"GreenFile:{gid[-4:]}"
         if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(tag):
             continue
-
-        if "waInstance" in base:
-            root = base.split("/waInstance")[0]
-            url = f"{root}/waInstance{gid}/sendFileByUpload/{gtok}"
-        else:
-            url = f"{base}/waInstance{gid}/sendFileByUpload/{gtok}"
-
+        url = f"{base}/waInstance{gid}/sendFileByUpload/{gtok}"
         try:
             with open(file_path, "rb") as f:
-                res = SESSION.post(
-                    url,
-                    data={"chatId": chat_id, "fileName": filename, "caption": caption},
-                    files={"file": (filename, f, mime)},
-                    timeout=35,
-                )
+                res = SESSION.post(url, data={"chatId": chat_id, "fileName": filename, "caption": caption},
+                                   files={"file": (filename, f, mime)}, timeout=(10, 90), allow_redirects=False)
             if res.status_code == 200:
-                if hasattr(FAILOVER, "record_success"):
-                    FAILOVER.record_success(tag)
-                return True
-
-            print(f"WA File Err [{gid[-4:]}] [{res.status_code}]: {res.text[:120]}", flush=True)
-            if res.status_code in (466, 401, 403, 429):
+                try:
+                    data = res.json()
+                except ValueError:
+                    data = None
+                if isinstance(data, dict) and data.get("idMessage") and not data.get("error"):
+                    if hasattr(FAILOVER, "record_success"):
+                        FAILOVER.record_success(tag)
+                    return True
+                # قد يكون الطلب قُبل دون معرف واضح؛ لا نعيده حتى لا يتكرر الملف.
+                print("تعذر تأكيد قبول إرسال الملف", flush=True)
+                return False
+            print(f"تعذر إرسال الملف: {res.status_code}", flush=True)
+            if res.status_code in (401, 403, 429, 466):
                 if hasattr(FAILOVER, "record_failure"):
                     FAILOVER.record_failure(tag)
                 continue
+            # لا نكرر طلباً يحتمل أن يكون المزود نفذه بالفعل.
+            return False
         except Exception as exc:
-            print(f"WA File Err [{gid[-4:]}]: {exc}", flush=True)
+            # لا نطبع الرابط أو تفاصيل الاستثناء التي قد تحتوي على مفتاح المزود.
+            print(f"تعذر اتصال إرسال الملف: {type(exc).__name__}", flush=True)
             if hasattr(FAILOVER, "record_failure"):
                 FAILOVER.record_failure(tag)
-            continue
-
+            return False
     return False
 
 
+# ============================================================
+# ٢. تنسيق مستندات الخدمات الاحترافية باللغة العربية
+# ============================================================
 def _dates() -> str:
     now = pendulum.now("Asia/Riyadh")
     hijri = Gregorian(now.year, now.month, now.day).to_hijri()
@@ -75,7 +87,13 @@ def _dates() -> str:
 
 
 def _style_run(run: Any, size: float, color: RGBColor, bold: bool = False) -> None:
+    # تعيين خط النص العربي المركب أيضاً داخل Word.
     run.font.name = "Arial"
+    from docx.oxml.ns import qn
+    fonts = run._element.get_or_add_rPr().rFonts
+    fonts.set(qn("w:cs"), "Arial")
+    rtl = OxmlElement("w:rtl")
+    run._element.get_or_add_rPr().append(rtl)
     run.font.size = DocPt(size)
     run.font.bold = bold
     run.font.color.rgb = color
@@ -86,14 +104,19 @@ def _set_rtl(paragraph: Any) -> None:
     paragraph._p.get_or_add_pPr().append(OxmlElement("w:bidi"))
 
 
-def _export_styled_doc(cid: str, title: str, body: str, domain_tag: str, file_prefix: str) -> None:
+def _export_styled_doc(cid: str, title: str, body: str, domain_tag: str, file_prefix: str) -> bool:
     governed_body = apply_saudi_governance(domain_tag, body)
+    # الحوكمة القديمة تضيف نسبة ثابتة؛ لا نعرضها كحكم على كل معاملة.
+    if "فاتورة" in domain_tag or "ضريبة" in domain_tag:
+        governed_body = governed_body.replace("[ملاحظة امتثال نظامي: تطبق ضريبة القيمة المضافة 15% وفق متطلبات هيئة الزكاة والضريبة والجمارك ZATCA].", "[تُراجع المعاملة ونسبة الضريبة المطبقة مع مختص قبل الإصدار الرسمي].")
     date_str = _dates()
 
     doc = Document()
     for section in doc.sections:
         section.page_width = Mm(210)
         section.page_height = Mm(297)
+        section.left_margin = section.right_margin = Mm(22)
+        section.top_margin = section.bottom_margin = Mm(20)
     doc.core_properties.author = ""
     doc.core_properties.last_modified_by = ""
     doc.styles["Normal"].font.name = "Arial"
@@ -122,15 +145,24 @@ def _export_styled_doc(cid: str, title: str, body: str, domain_tag: str, file_pr
         )
 
     safe_name = re.sub(r"[^\w\s-]", "", file_prefix).strip().replace(" ", "_") or "Document"
-    out_path = f"/tmp/{safe_name}_{uuid.uuid4().hex[:6]}.docx"
-    doc.save(out_path)
-    send_file(cid, out_path, f"{safe_name}.docx", DOCX_MIME, f"📄 *{title}* ({date_str})")
+    # مجلد مؤقت خاص بكل طلب؛ يُنظف حتى عند فشل الحفظ أو الإرسال.
+    with tempfile.TemporaryDirectory(prefix="pro_doc_") as tmp:
+        out_path = os.path.join(tmp, f"{safe_name}.docx")
+        doc.save(out_path)
+        return send_file(cid, out_path, f"{safe_name}.docx", DOCX_MIME, f"📄 *{title}* ({date_str})")
 
-    if os.path.exists(out_path):
-        os.remove(out_path)
-    del doc
-    gc.collect()
+
+# ============================================================
+# ٣. الترميز الضريبي والحسابات المبنية على مدخلات صريحة
+# ============================================================
+
 def build_zatca_qr_base64(seller: str, vat_num: str, total: float, vat_amount: float) -> str:
+    # ترميز الحقول الخمسة فقط، وليس اعتماد فاتورة المرحلة الثانية.
+    if not seller.strip() or not re.fullmatch(r"[0-9]{15}", vat_num):
+        raise ValueError("اسم البائع والرقم الضريبي مطلوبان")
+    total, vat_amount = Decimal(str(total)), Decimal(str(vat_amount))
+    if not total.is_finite() or not vat_amount.is_finite() or not 0 <= vat_amount <= total:
+        raise ValueError("قيم ضريبية غير صالحة")
     ts = pendulum.now("Asia/Riyadh").to_iso8601_string()
     tags = (
         (1, seller.encode("utf-8")),
@@ -139,10 +171,42 @@ def build_zatca_qr_base64(seller: str, vat_num: str, total: float, vat_amount: f
         (4, f"{total:.2f}".encode("utf-8")),
         (5, f"{vat_amount:.2f}".encode("utf-8")),
     )
+    if any(len(val) > 255 for _, val in tags):
+        raise ValueError("تجاوز طول حقل الترميز الضريبي")
     tlv = b"".join(struct.pack("BB", tag, len(val)) + val for tag, val in tags)
     return base64.b64encode(tlv).decode("utf-8")
 
 
+# لا نستنتج المبالغ من أرقام الهوية أو التواريخ أو الكميات.
+def _finance_summary(task: str) -> str:
+    normalized = task.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫", "01234567890123456789."))
+    amount = re.search(r"(?:الإجمالي قبل الضريبة|المبلغ قبل الضريبة|المجموع قبل الضريبة)\s*[:：]\s*([0-9]+(?:\.[0-9]{1,2})?)(?![0-9.,])", normalized)
+    rate = re.search(r"(?:نسبة الضريبة|معدل الضريبة)\s*[:：]\s*([0-9]+(?:\.[0-9]+)?)\s*[%٪]", normalized)
+    if not amount or not rate:
+        return "\n\n### البيانات المالية المطلوبة\nحدد الإجمالي قبل الضريبة ونسبة الضريبة المطبقة؛ لا توجد مبالغ مفترضة."
+    try:
+        subtotal, percent = Decimal(amount.group(1)), Decimal(rate.group(1))
+        if not 0 <= percent <= 100 or subtotal > Decimal("1000000000000"):
+            raise ValueError()
+        vat = (subtotal * percent / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        total = subtotal + vat
+    except (InvalidOperation, ValueError):
+        return "\n\nتعذر حساب الضريبة؛ راجع القيم المدخلة."
+    result = (f"\n\n### ملخص حسابي استرشادي\nالإجمالي قبل الضريبة: {subtotal:.2f} ريال"
+              f"\nالضريبة ({percent}%): {vat:.2f} ريال\nالإجمالي شامل الضريبة: {total:.2f} ريال")
+    seller = re.search(r"اسم البائع\s*[:：]\s*([^\n]+)", normalized)
+    number = re.search(r"الرقم الضريبي\s*[:：]\s*([0-9]{15})(?![0-9])", normalized)
+    if seller and number and "TLV" in task.upper():
+        try:
+            result += "\nترميز TLV تجريبي للحقول الخمسة: " + build_zatca_qr_base64(seller.group(1).strip(), number.group(1), total, vat)
+        except ValueError:
+            result += "\nتعذر إنشاء الترميز؛ راجع بيانات البائع."
+    return result + "\nهذه مسودة حسابية وليست فاتورة إلكترونية معتمدة."
+
+
+# ============================================================
+# ٤. مصفوفة الخدمات السعودية والتخصصات الحالية
+# ============================================================
 SAUDI_REGULATORY_MATRIX: dict[str, dict[str, Any]] = {
     "ecommerce": {
         "keywords": ("سلة", "زد", "متجر", "منتج", "سلة متروكة", "تسعير"),
@@ -176,7 +240,7 @@ SAUDI_REGULATORY_MATRIX: dict[str, dict[str, Any]] = {
     },
     "legal": {
         "keywords": ("عقد", "اتفاقية", "لائحة", "نظام", "محضر اجتماع", "خطاب رسمي", "معروض", "حوكمة"),
-        "status": "⚖️ جاري صياغة الوثيقة القانونية ومطابقتها للأنظمة السعودية...",
+        "status": "⚖️ جاري صياغة الوثيقة القانونية للمراجعة وفق الأنظمة السعودية...",
         "title": "الوثيقة القانونية والحوكمة النظامية",
         "domain": "عقد واتفاقية نظامية",
         "prefix": "Legal_Governance_Doc",
@@ -186,8 +250,8 @@ SAUDI_REGULATORY_MATRIX: dict[str, dict[str, Any]] = {
     },
     "finance": {
         "keywords": ("فاتورة", "عرض سعر", "ضريبة", "زكاة", "قائمة مالية"),
-        "status": "🧾 جاري إصدار العرض المالي / الفاتورة الضريبية المتوافقة مع ZATCA...",
-        "title": "بيان مالي وضريبي معتمد (ZATCA)",
+        "status": "🧾 جاري إصدار العرض المالي / مسودة الفاتورة الضريبية...",
+        "title": "مسودة بيان مالي وضريبي (ZATCA)",
         "domain": "فاتورة وضريبة ZATCA",
         "prefix": "Financial_Statement",
         "event": "pro.finance",
@@ -207,30 +271,45 @@ DEFAULT_SPEC: dict[str, Any] = {
 }
 
 
+# ============================================================
+# ٥. تنفيذ الخدمات وتسجيل نتيجة الإرسال
+# ============================================================
+def _usable_content(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and not value.strip().startswith(("عذراً، جميع محركات", "عذرا، جميع محركات", "تعذر الاتصال"))
+
+
 def run_pro_capability(cid: str, task: str, category: str = "general") -> None:
     low = task.lower()
     spec = SAUDI_REGULATORY_MATRIX.get(category) or next(
-        (s for s in SAUDI_REGULATORY_MATRIX.values() if any(k in low for k in s["keywords"])),
-        DEFAULT_SPEC,
-    )
+        (s for s in SAUDI_REGULATORY_MATRIX.values() if any(k in low for k in s["keywords"])), DEFAULT_SPEC)
     send_msg(cid, spec["status"])
     sys_prompt = (
-        f"أنت خبير استشاري تنفيذي في {spec['domain']}. المعايير الملزمة: {spec['standards']}\n"
-        "أعد وثيقة احترافية دقيقة، منظمة في جداول ونقاط تنفيذية وأرقام واقعية دون مقدمات آلية."
+        f"أنت مساعد استشاري في {spec['domain']}. أطر مرجعية للمراجعة: {spec['standards']}\n"
+        "أعد مسودة مهنية واضحة. لا تختلق بيانات أو مراجع أو مواد نظامية أو أرقاماً. "
+        "ميّز الافتراضات والبيانات الناقصة ولا تدّع اعتماداً رسمياً أو تحققاً لم يتم. "
+        "في الطلبات المالية لا تحسب مبالغ أو تنشئ رموزاً ضريبية؛ المحرك يحسب المدخلات الصريحة."
     )
-    res = ai_ask(task, sys_prompt, mode=spec["mode"])
-    if spec["event"] == "pro.finance":
-        nums = [float(x) for x in re.findall(r"\b\d+(?:\.\d+)?\b", task) if float(x) > 10]
-        subtotal = sum(nums) if nums else 1000.0
-        vat = round(subtotal * 0.15, 2)
-        total = round(subtotal + vat, 2)
-        qr_b64 = build_zatca_qr_base64("Albaraa-AI-OS", "300000000000003", total, vat)
-        res += f"\n\n---\n### ملخص الربط الضريبي (ZATCA TLV)\n• الإجمالي قبل الضريبة: {subtotal:.2f} ريال\n• ضريبة القيمة المضافة (15%): {vat:.2f} ريال\n• الإجمالي شامل الضريبة: {total:.2f} ريال\n• رمز التشفير الضريبي (Base64 TLV): {qr_b64}"
+    try:
+        # لا نخزن طلبات الخدمات الاحترافية في ذاكرة استجابات الذكاء الاصطناعي.
+        res = ai_ask(task, sys_prompt, mode=spec["mode"], use_cache=False)
+        if not _usable_content(res):
+            send_msg(cid, "تعذر إعداد المحتوى الآن، حاول مرة أخرى.")
+            return
+        if spec["event"] == "pro.finance":
+            res += _finance_summary(task)
+        if not _export_styled_doc(cid, spec["title"], res, spec["domain"], spec["prefix"]):
+            send_msg(cid, "تم إعداد المستند، لكن تعذر تأكيد إرساله. يرجى إعادة الطلب عند الحاجة.")
+            return
+        # الحدث يدل على قبول طلب الإرسال من المزود وليس قراءة المستلم للملف.
+        BUS.publish(spec["event"], {"cid": cid})
+    except Exception as exc:
+        print(f"تعذر تنفيذ الخدمة: {type(exc).__name__}", flush=True)
+        send_msg(cid, "تعذر إكمال الخدمة الآن.")
 
-    _export_styled_doc(cid, spec["title"], res, spec["domain"], spec["prefix"])
-    BUS.publish(spec["event"], {"cid": cid})
 
-
+# ============================================================
+# ٦. التقارير العربية بصيغة PDF والخطوط
+# ============================================================
 def _ar_pdf_text(text: str) -> str:
     import arabic_reshaper
     from bidi.algorithm import get_display
@@ -242,12 +321,12 @@ def _register_arabic_font() -> str:
     from reportlab.pdfbase.ttfonts import TTFont
     from multimodal.quality_engine import get_arabic_font_prop
 
-    get_arabic_font_prop()
+    prop = get_arabic_font_prop()
     for fp in (
+        prop.get_file() or "",
         "/tmp/NotoSansArabic-Bold.ttf",
         "/tmp/Amiri-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ):
         if os.path.exists(fp):
             try:
@@ -255,43 +334,69 @@ def _register_arabic_font() -> str:
                 return "ArabicFont"
             except Exception:
                 continue
-    return "Helvetica"
+    raise RuntimeError("لم يتوفر خط عربي صالح للتقرير")
+
+
+def _wrap_pdf_line(text: str, font: str, size: int, width: float) -> list[str]:
+    # القياس بعرض الخط الحقيقي بدلاً من عدد الحروف الثابت.
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    lines, current = [], ""
+    for word in text.split():
+        candidate = f"{current} {word}".strip()
+        if stringWidth(_ar_pdf_text(candidate), font, size) <= width:
+            current = candidate
+            continue
+        if current:
+            lines.append(current)
+        current = ""
+        for char in word:
+            if current and stringWidth(_ar_pdf_text(current + char), font, size) > width:
+                lines.append(current)
+                current = ""
+            current += char
+    if current:
+        lines.append(current)
+    return lines
 
 
 def make_pdf_report(cid: str, task: str) -> None:
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfgen import canvas
-
-    send_msg(cid, "📑 جاري إعداد وتصدير ملف PDF الرسمي المنسّق...")
-    content = ai_ask(task, "اكتب تقريرا رسميا موجزا ومنظما باللغة العربية الفصحى في نقاط واضحة:", mode="arabic")
-    governed = apply_saudi_governance(task, content)
-
-    font_name = _register_arabic_font()
-    path = f"/tmp/Official_Report_{uuid.uuid4().hex[:6]}.pdf"
-    pdf = canvas.Canvas(path, pagesize=A4)
-    width, height = A4
-    y = height - 60
-
-    pdf.setFont(font_name, 14)
-    pdf.drawRightString(width - 40, y, _ar_pdf_text(f"تقرير رسمي - {_dates()}"))
-    y -= 30
-    pdf.setFont(font_name, 11)
-
-    for raw_line in governed.split("\n"):
-        clean = raw_line.strip().replace("**", "").replace("#", "")
-        if not clean or clean.startswith("<!--"):
-            continue
-        for i in range(0, len(clean), 75):
-            pdf.drawRightString(width - 40, y, _ar_pdf_text(clean[i : i + 75]))
-            y -= 18
-            if y < 60:
-                pdf.showPage()
+    send_msg(cid, "📑 جاري إعداد وتصدير تقرير PDF منسّق...")
+    try:
+        content = ai_ask(task, "اكتب تقريراً عربياً منظماً دون اختلاق بيانات أو مراجع أو اعتماد رسمي.", mode="arabic", use_cache=False)
+        if not _usable_content(content):
+            send_msg(cid, "تعذر إعداد محتوى التقرير الآن.")
+            return
+        governed = apply_saudi_governance(task, content)
+        font_name = _register_arabic_font()
+        with tempfile.TemporaryDirectory(prefix="pro_pdf_") as tmp:
+            path = os.path.join(tmp, "Official_Report.pdf")
+            pdf = canvas.Canvas(path, pagesize=A4)
+            width, height = A4
+            date_str = _dates()
+            def page_header():
+                pdf.setFont(font_name, 14)
+                pdf.drawRightString(width - 40, height - 42, _ar_pdf_text(f"تقرير - {date_str}"))
+                pdf.line(40, height - 52, width - 40, height - 52)
+                pdf.setFont(font_name, 10)
+                pdf.drawCentredString(width / 2, 30, str(pdf.getPageNumber()))
                 pdf.setFont(font_name, 11)
-                y = height - 60
-
-    pdf.save()
-    send_file(cid, path, "Official_Report.pdf", "application/pdf", f"📑 تم إصدار التقرير الرسمي بصيغة PDF ({_dates()})")
-    if os.path.exists(path):
-        os.remove(path)
-    del pdf
-    gc.collect()
+                return height - 75
+            y = page_header()
+            for raw_line in governed.splitlines():
+                clean = raw_line.strip().replace("**", "").lstrip("# ")
+                if not clean or clean.startswith("<!--"):
+                    continue
+                for line in _wrap_pdf_line(clean, font_name, 11, width - 80):
+                    if y < 60:
+                        pdf.showPage()
+                        y = page_header()
+                    pdf.drawRightString(width - 40, y, _ar_pdf_text(line))
+                    y -= 18
+            pdf.save()
+            if not send_file(cid, path, "Official_Report.pdf", "application/pdf", f"📑 التقرير بصيغة PDF ({date_str})"):
+                send_msg(cid, "تم إعداد التقرير، لكن تعذر تأكيد إرساله.")
+    except Exception as exc:
+        print(f"تعذر إعداد تقرير PDF: {type(exc).__name__}", flush=True)
+        send_msg(cid, "تعذر إكمال تقرير PDF الآن.")

@@ -391,7 +391,7 @@ def render_kpi_benchmark_chart(filename: str = "kpi_benchmark.png") -> str:
             color="#1E293B",
         )
         ax.set_title(
-            format_arabic_plot_text("نسب التحسن الواردة في الدراسة (%) — Albaraa-AI-OS"),
+            format_arabic_plot_text("مؤشرات تاريخية غير متحقق منها مستقلاً (%) — Albaraa-AI-OS"),
             fontproperties=font_prop,
             fontsize=14,
             color="#0B192C",
@@ -522,7 +522,8 @@ def validate_section_content(title: str, body: str, *, min_words: int = 30,
         ("encoding", "رصد تشوهاً محتملاً في الترميز."),
     ) if not checks[key]]
     return {"passed": not issues, "checks": checks, "issues": issues,
-            "word_count": count, "failure_line_numbers": failures}
+            "word_count": count, "failure_line_numbers": failures,
+            "review": audit_academic_content(content)}
 
 
 def validate_research_sections(sections: list[tuple[str, str, bool]], *,
@@ -560,7 +561,9 @@ def validate_research_sections(sections: list[tuple[str, str, bool]], *,
         fields = ("التخصص", "المؤهل", "التعليم", "المهارات", "الخبرات", "الدورات", "الجهة التدريبية")
         if not cv["passed"] or not any(_normalized(f) in _normalized(cv_text) for f in fields):
             issues.append("السيرة الذاتية المطلوبة لا تحتوي على بيانات مستقلة كافية ومعتمدة من المستدعي.")
+    review = audit_academic_content("\n".join(title + "\n" + body for title, body, _ in sections))
     return {"passed": not issues, "issues": issues, "sections": reports,
+            "review": review, "review_ready": not issues and review["review_ready"],
             "human_review_required": True, "references_verified": False,
             "page_count_verified": False}
 
@@ -625,8 +628,12 @@ def validate_research_document(full_text: str, *, profile: str = "albaraa") -> d
     word_count = len(full_text.split())
     estimated_pages = math.ceil(word_count / 260) if word_count else 0
     score = round(100 * sum(checks.values()) / len(checks), 2)
+    review = audit_academic_content(full_text, min_references=8 if profile == "albaraa" else 0,
+                                    require_reference_section=profile == "albaraa")
     return {
-        "passed": not issues, "quality_score": score, "word_count": word_count,
+        "passed": not issues, "quality_score": score,
+        "quality_score_scope": "نسبة اجتياز الفحوص النصية القديمة فقط؛ ليست درجة علمية.",
+        "review": review, "review_ready": not issues and review["review_ready"], "word_count": word_count,
         "estimated_pages": estimated_pages, "issues": issues,
         "truncated_samples": truncated[:3], "cleaned_text": cleaned_text,
         "checks": checks, "warnings": warnings, "profile": profile,
@@ -634,3 +641,246 @@ def validate_research_document(full_text: str, *, profile: str = "albaraa") -> d
         "page_count_verified": False, "references_verified": False,
         "ready_for_presentation": False,
     }
+
+
+# ١٢. تدقيق المراجع: بيانات قابلة للفحص وليست إثباتاً لصحة المرجع أو التحكيم
+_REF_YEAR = re.compile(r"\b(?:1[5-9]\d{2}|20\d{2}|21\d{2})\b")
+_REF_URL = re.compile(r"https?://[^\s<>\"\]]+", re.I)
+_REF_DOI = re.compile(r"(?:https?://(?:dx\.)?doi\.org/|\bdoi\s*:\s*)?(10\.\d{4,9}/[^\s<>\"\]]+)", re.I)
+_PREPRINT = re.compile(r"arxiv|biorxiv|medrxiv|ssrn|preprint|مسودة غير محكمة", re.I)
+_REF_HEADING = re.compile(r"^(?:(?:اولا|ثانيا|ثالثا|رابعا|خامسا|سادسا|\d+[.)])\s*[:.\-]?\s*)?(?:قائمة\s+)?(?:المراجع(?:\s+والمصادر)?|المصادر والمراجع|references|bibliography)(?:\s*\([^)]*\))?\s*[:.]?$", re.I)
+_APPENDIX_HEADING = re.compile(r"^(?:(?:خامسا|سادسا|سابعا|رابعا|\d+[.)])\s*[:.\-]?\s*)?(?:الملاحق|الملحق|appendix|appendices)\b", re.I)
+
+
+def _review_item(code: str, message: str, *, severity: str = "review", **location: Any) -> dict[str, Any]:
+    return {"code": code, "severity": severity, "message": message, **location}
+
+
+def _reference_key(value: str) -> str:
+    from urllib.parse import unquote, urlsplit
+    value = unquote(value).strip().rstrip(".,;،؛")
+    doi = _REF_DOI.search(value)
+    if doi:
+        value = doi.group(1).rstrip(".,;،؛").casefold()
+        if value.startswith("10.48550/arxiv."):
+            return "arxiv:" + re.sub(r"v\d+$", "", value[len("10.48550/arxiv."):])
+        return "doi:" + value
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username or parsed.password:
+            return ""
+        host = parsed.hostname.casefold()
+        if host in ("arxiv.org", "www.arxiv.org") and re.match(r"^/(?:abs|pdf)/", parsed.path):
+            return "arxiv:" + re.sub(r"v\d+$", "", re.sub(r"\.pdf$", "", parsed.path.split("/", 2)[2]).casefold())
+        return "url:" + host + parsed.path.rstrip("/") + ("?" + parsed.query if parsed.query else "")
+    except ValueError:
+        return ""
+
+
+def audit_references(references: list, *, min_references: int = 0,
+                     body_text: str = "", numbered_citations: bool = False) -> dict[str, Any]:
+    """يفحص قائمة نصية أو سجلات ResearchAgent دون اتصال خارجي أو اختلاق بيانات.
+
+    الحد الأدنى سياسة تحريرية قابلة للتعديل؛ لا يعني أن المرجع المنشور محكّم.
+    لا نطابق الاستشهادات الرقمية إلا إذا حدد المستدعي أن الترقيم هو نظام الاستشهاد.
+    """
+    from datetime import date
+    if type(min_references) is not int or min_references < 0:
+        raise ValueError("الحد الأدنى للمراجع غير صالح.")
+    findings = []
+    seen = set()
+    complete = preprints = published_metadata = bibliographic_only = 0
+    duplicate = []
+    for index, item in enumerate(references, 1):
+        if isinstance(item, dict):
+            author = str(item.get("authors") or "").strip()
+            title = str(item.get("title") or "").strip()
+            year = str(item.get("year") or "")
+            link = str(item.get("url") or item.get("doi") or "")
+            status = str(item.get("review_status") or "")
+            raw = " ".join((author, title, year, link, str(item.get("venue") or "")))
+        else:
+            raw = str(item).strip()
+            raw = re.sub(r"^\s*(?:\[\d+\]|\d+[.)]|[•\-])\s*", "", raw)
+            # صيغة المؤلف (السنة). العنوان. الرابط، مع دعم بعض صيغ APA العربية.
+            ym = re.search(r"\(\s*([12]\d{3})\s*\)", raw.translate(_DIGITS)) or _REF_YEAR.search(raw.translate(_DIGITS))
+            year = ym.group(1) if ym and ym.lastindex else (ym.group() if ym else "")
+            author = raw[:ym.start()].strip(" .,(،") if ym else ""
+            title = raw[ym.end():].lstrip("). .،") if ym else ""
+            title = re.split(r"https?://|\bdoi\s*:", title, maxsplit=1, flags=re.I)[0].strip(" .")
+            match = _REF_URL.search(raw) or _REF_DOI.search(raw)
+            link = match.group() if match else ""
+            status = ""
+        key = _reference_key(link)
+        if key and key in seen:
+            duplicate.append(index)
+            findings.append(_review_item("duplicate_reference", "مرجع مكرر بحسب DOI أو الرابط الموحّد.", reference=index))
+            continue
+        valid_year = year.isdigit() and len(year) == 4 and 1500 <= int(year) <= date.today().year
+        if not (author and title and valid_year):
+            findings.append(_review_item("incomplete_reference", "لم تُرصد بيانات المؤلف والعنوان والسنة كاملةً.", reference=index))
+            continue
+        if not key:
+            bibliographic_only += 1
+            findings.append(_review_item("reference_without_locator", "لم يُرصد DOI أو رابط؛ قد يكون المرجع الورقي صحيحاً ويحتاج تحققاً يدوياً.", reference=index))
+            continue
+        seen.add(key)
+        complete += 1
+        if status == "preprint" or _PREPRINT.search(_normalized(raw)):
+            preprints += 1
+        elif status == "published_metadata":
+            published_metadata += 1
+    if complete < min_references:
+        findings.append(_review_item("few_references", f"المراجع الفريدة ذات البيانات الأساسية ورابط أو DOI: {complete}؛ الحد التحريري المطلوب: {min_references}.", severity="high"))
+    if complete and preprints == complete and not bibliographic_only:
+        findings.append(_review_item("preprints_only", "كل المراجع ذات البيانات الأساسية مسودات؛ يلزم تنويع المصادر ومراجعة حالة النشر.", severity="high"))
+    if numbered_citations:
+        cited = {int(n) for n in re.findall(r"(?<!\w)\[(\d{1,4})\]", body_text.translate(_DIGITS))}
+        missing = sorted(n for n in cited if n < 1 or n > len(references))
+        if missing:
+            findings.append(_review_item("unmatched_numeric_citation", "استشهادات رقمية لا تقابلها عناصر في القائمة.", severity="high", citation_numbers=missing))
+    return {"total": len(references), "complete_unique": complete, "preprints": preprints,
+            "published_metadata": published_metadata, "bibliographic_only": bibliographic_only, "duplicate_indices": duplicate,
+            "findings": findings, "references_verified": False, "peer_review_verified": False,
+            "apa_verified": False, "network_checked": False}
+
+
+# ١٣. رصد الادعاءات التجريبية والرموز الخام والتكرار دون تعديل النص أو اختلاق دليل
+_EVIDENCE_PATTERNS = {
+    "experiment_claim": re.compile(r"\b(?:تم|جري|اجرينا|نفذنا|نفذت|اجريت)\s+(?:تنفيذ|اجراء|اختبار|قياس|تسجيل|جمع)\s+(?:كل |جميع |عدد |بيانات |نتائج |الوقت |\d+\s*)?(?:مهم\w*|اختبار\w*|تجرب\w*|سيناريو\w*|قياس\w*|استبيان\w*|سجل\w*|الوقت المستغرق|البيانات|بيانات)|(?:اثبتت|اظهرت)\s+(?:الاختبارات|التجارب|القياسات)\s+(?:الفعلية|الحية|الميدانية)"),
+    "survey_claim": re.compile(r"\b(?:تم|جري)\s+(?:توزيع|جمع|تحليل|تطبيق)\s+(?:الاستبيانات|استبيان|استبانات|ردود المشاركين|اجابات المشاركين)|(?:شارك|استجاب)\s+\d+\s+(?:مشارك|مستجيب|متدرب)"),
+    "compliance_claim": re.compile(r"\b(?:حصل|حازت|حصلت)\s+.{0,50}(?:شهادة امتثال|اعتماد امني)|(?:امتثال|متوافق)\s+(?:كامل|بالكامل|تام)\s+(?:مع|لـ|لنظام)|(?:يضمن|تضمن)\s+(?:الامتثال الكامل|امان(?:ا)? مطلقا)"),
+}
+_RAW_MARKUP = re.compile(r"\$\$|\\(?:frac|begin|end|times|text|mathrm)\b|&(?:amp|lt|gt|nbsp|quot);|^\s*>\s*|^\s*#{1,6}\s+|^\s*```", re.M)
+
+
+def _paragraph_tokens(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", _normalized(text).casefold())
+
+
+def _duplicate_paragraphs(lines: list[str]) -> list[dict[str, Any]]:
+    # مقارنة محدودة التكلفة: بصمة الكلمات ومقارنة الجوار فقط عند اشتراك مقاطع.
+    from collections import defaultdict
+    exact = {}
+    buckets = defaultdict(list)
+    previous = {}
+    findings = []
+    for number, line in enumerate(lines[:5000], 1):
+        if line.lstrip().startswith(("|", "•", "-", "*", ">", "#", "```")) or _REF_URL.search(line):
+            continue
+        tokens = _paragraph_tokens(line)
+        if len(tokens) < 35:
+            continue
+        signature = " ".join(tokens)
+        if signature in exact:
+            findings.append(_review_item("duplicate_paragraph", "فقرة طويلة مكررة حرفياً بعد توحيد الكتابة.", line=number, earlier_line=exact[signature]))
+            continue
+        exact[signature] = number
+        sample = tokens[:240]
+        shingles = set(zip(sample, sample[1:], sample[2:]))
+        # حد المرشحين يمنع تضخم الزمن في المستندات الكبيرة.
+        candidates = set()
+        keys = sorted(shingles)[::max(1, len(shingles)//12)][:16]
+        for key in keys:
+            candidates.update(buckets[key][-12:])
+        for earlier in sorted(candidates)[-48:]:
+            other = previous[earlier]
+            union = len(shingles | other)
+            if union and len(shingles & other) / union >= .85:
+                findings.append(_review_item("near_duplicate_paragraph", "تشابه مرتفع بين فقرتين؛ راجع الحشو دون حذف آلي.", line=number, earlier_line=earlier))
+                break
+        previous[number] = shingles
+        for key in keys:
+            buckets[key].append(number)
+    return findings
+
+
+def audit_academic_content(full_text: str, *, references: list | None = None,
+                           min_references: int = 0, require_reference_section: bool = False,
+                           numbered_citations: bool = False) -> dict[str, Any]:
+    """تقرير مراجعة محلي: لا يثبت صحة الادعاء، ولا يعتبر غياب سجل داخل النص دليلاً على عدم حدوثه."""
+    if not isinstance(full_text, str):
+        raise TypeError("محتوى البحث يجب أن يكون نصاً.")
+    lines = full_text.splitlines()
+    findings = []
+    for i, line in enumerate(lines, 1):
+        if _RAW_MARKUP.search(line):
+            findings.append(_review_item("raw_markup", "رمز تنسيق خام يحتاج مراجعة قبل إخراج Word.", line=i))
+        normalized = _normalized(line)
+        # نرصد الادعاء نفسه؛ حتى لو ذُكر أنه تاريخي، يلزم إسناده عند اعتماده.
+        for code, pattern in _EVIDENCE_PATTERNS.items():
+            for match in pattern.finditer(normalized):
+                prefix = normalized[max(0, match.start()-30):match.start()]
+                if re.search(r"(?:لم|لن|لا|يفترض ان|يقترح ان|في حال)\s*$", prefix):
+                    continue
+                findings.append(_review_item(code, "ادعاء يحتاج دليلاً خارجياً أو سجل اختبار أو توضيحاً لحدوده؛ لم يتم التحقق منه آلياً.", severity="high", line=i))
+                break
+    findings.extend(_duplicate_paragraphs(lines))
+    # التكرار المرجعي للأرقام قد يكون مقصوداً في الملخص والنتائج؛ لا نحذف أي قيمة.
+    metric_terms = {"task_speed": "دقيقة", "structure_accuracy": "هيكل", "manual_effort": "يدوي",
+                    "citation_reliability": "مراجع", "service_availability": "توافر"}
+    for key, data in APPROVED_KPIS.items():
+        term = metric_terms.get(key)
+        expected = _numeric_tokens(str(data["before"])) | _numeric_tokens(str(data["after"]))
+        if not term or not expected:
+            continue
+        occurrences = [i for i, line in enumerate(lines, 1) if term in _normalized(line)
+                       and expected <= _numeric_tokens(line)]
+        if len(occurrences) >= 4:
+            findings.append(_review_item("repeated_historical_metric", "تكرر عرض المؤشر التاريخي في عدة مواضع؛ راجع الحاجة إلى التكرار.", metric=key, lines=occurrences[:20], occurrences=len(occurrences)))
+    heading = next((i for i, line in enumerate(lines) if _REF_HEADING.fullmatch(_normalized(line).strip(" #*"))), None)
+    body_text = full_text
+    if references is None and heading is not None:
+        end = next((i for i in range(heading+1, len(lines)) if _APPENDIX_HEADING.match(_normalized(lines[i]))), len(lines))
+        references = [line.strip() for line in lines[heading+1:end] if line.strip() and (_REF_YEAR.search(line.translate(_DIGITS)) or _REF_URL.search(line) or _REF_DOI.search(line))]
+        body_text = "\n".join(lines[:heading])
+    if require_reference_section and heading is None and references is None:
+        findings.append(_review_item("missing_reference_section", "لم يُرصد عنوان مستقل لقائمة المراجع؛ راجع بنية المستند.", severity="high"))
+    ref_report = None
+    if references is not None or require_reference_section or min_references:
+        ref_report = audit_references(references or [], min_references=min_references,
+                                      body_text=body_text, numbered_citations=numbered_citations)
+        findings.extend(ref_report["findings"])
+    from collections import Counter
+    counts = dict(Counter(f["code"] for f in findings))
+    return {"findings": findings[:200], "finding_counts": counts, "finding_total": len(findings),
+            "findings_truncated": len(findings) > 200, "references": ref_report,
+            "review_ready": not any(f["severity"] == "high" for f in findings),
+            "human_review_required": True, "evidence_verified": False,
+            "repetition_scan_limited": len(lines) > 5000,
+            "scope": "رصد مؤشرات نصية محلياً؛ لا تحقق خارجي من الأدلة أو المراجع أو صحة الادعاءات."}
+
+
+# ١٤. تدقيق ملف Word الفعلي؛ يفصل متن المستند عن خلايا الفهرس ويحافظ على الأصل
+
+def audit_research_docx(path: str, *, profile: str = "general", min_references: int | None = None) -> dict[str, Any]:
+    """قراءة فقط، دون إرسال المحتوى أو حساب عدد صفحات غير مرئية فعلياً."""
+    from docx import Document
+    if profile not in ("general", "albaraa"):
+        raise ValueError("نوع فحص البحث غير معروف.")
+    doc = Document(path)
+    paragraphs = [p.text for p in doc.paragraphs]
+    text = "\n".join(paragraphs)
+    minimum = (8 if profile == "albaraa" else 0) if min_references is None else min_references
+    audit = audit_academic_content(text, min_references=minimum,
+                                  require_reference_section=(profile == "albaraa" or minimum > 0))
+    cells = [c.text for table in doc.tables for row in table.rows for c in row.cells]
+    structural = validate_research_document("\n".join(paragraphs + cells), profile=profile)
+    headings = [_normalized(p).strip(" :") for p in paragraphs if len(p) <= 100]
+    extra = []
+    if profile == "albaraa":
+        combined = any(re.fullmatch(r"(?:فهرس|قائمة)\s+(?:الجداول والاشكال|الاشكال والجداول)", h) for h in headings)
+        for code, alternatives in (("missing_table_index", ("فهرس الجداول", "قائمة الجداول")),
+                                   ("missing_figure_index", ("فهرس الاشكال", "قائمة الاشكال"))):
+            if not combined and not any(h in alternatives for h in headings):
+                extra.append(_review_item(code, "لم يُرصد فهرس مستقل أو مشترك للجداول والأشكال."))
+    # نعدّ الأشكال المضمنة فقط، لا نستنتج محتواها أو جودة عرضها.
+    audit["findings"].extend(extra)
+    audit["finding_total"] += len(extra)
+    for f in extra:
+        audit["finding_counts"][f["code"]] = audit["finding_counts"].get(f["code"], 0) + 1
+    return {"passed": structural["passed"], "checks": structural["checks"],
+            "issues": structural["issues"], "audit": audit,
+            "paragraph_count": len(paragraphs), "table_count": len(doc.tables),
+            "inline_shape_count": len(doc.inline_shapes), "page_count_verified": False,
+            "references_verified": False, "ready_for_presentation": False}

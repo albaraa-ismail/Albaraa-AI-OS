@@ -363,14 +363,41 @@ def _fetch_real_academic_refs(topic: str, limit: int = 18) -> tuple[str, str]:
 
 # ────────── 2.1 بوابة المحتوى ومعلومات المشروع المحلية ──────────
 
+# ────────── 2.2 ميزانية تحرير البحث ومنع التنسيق الرياضي الخام ──────────
+def _section_word_budget(title: str) -> int:
+    """حد أعلى للكلمات المولدة، وليس تقديراً لعدد صفحات Word."""
+    for key, limit in (
+        ("الإهداء", 160), ("شكر وتقدير", 160), ("ملخص البحث", 260),
+        ("مقدمة البحث", 450), ("مشكلة البحث", 450), ("أهمية البحث", 300),
+        ("أهداف البحث", 550), ("التأصيل النظري", 650),
+        ("الهندسة المعمارية", 1400), ("تدفق البيانات", 650),
+        ("الوكلاء الذكيون ومهامهم", 750), ("الأمن السيبراني", 650),
+        ("الدراسات السابقة", 900), ("منهجية الدراسة", 550),
+        ("Benchmarking", 550), ("مقارنة بين الدراسة", 500),
+        ("مناقشة النتائج", 400), ("التوصيات", 350),
+        ("خاتمة البحث", 300), ("مقياس ليكرت", 600),
+    ):
+        if key in title:
+            return limit
+    return 650
+
+
+def _raw_word_notation(text: str) -> bool:
+    """رفض الصياغة الخام دون حذف معادلة أو تغيير معناها تخميناً."""
+    return bool(re.search(r"\$\$|\\(?:frac|dfrac|tfrac|left|right|times|sum|begin|end|sqrt|text)\b|(?m:^[ \t]*\+[-=+ ]{4,}\+?[ \t]*$)", text)
+                or re.search(r"(?<!\w)\$[^$\n]{1,300}\$", text))
+
+
 def _validated_word_section(title: str, prompt: str, system: str, *, min_words: int = 30,
-                            evidence_gate: bool = False) -> str:
+                            evidence_gate: bool = False, max_words: int = 0) -> str:
     """محاولتان كحد أقصى للمحتوى الناقص؛ لا نعيد طلباً رُفض صراحة."""
     from core.core_ai import artifact_failure_reason
     correction = ""
+    if max_words:
+        system += f"\nحد القسم الأعلى {max_words} كلمة بما فيها الجداول. اختصر الأفكار المتكررة ولا تبتر النص أو الجداول. اكتب المعادلات بلغة عربية واضحة دون LaTeX أو رسوم ASCII."
     for attempt in range(2):
         body = ai_ask(prompt, system + correction,
-                      mode="office", max_tokens=8192, use_cache=False)
+                      mode="office", max_tokens=min(8192, max(2048, max_words * 6)) if max_words else 8192, use_cache=False)
         if artifact_failure_reason(body):
             break
         if not validate_section_content(title, body, min_words=min_words)["checks"]["no_failure_messages"]:
@@ -379,9 +406,15 @@ def _validated_word_section(title: str, prompt: str, system: str, *, min_words: 
         check = validate_section_content(title, clean, min_words=min_words)
         counts = _review_counts(check["review"])
         flags = _EVIDENCE_CODES.intersection(counts) if evidence_gate else set()
-        if check["passed"] and not flags:
+        too_long = bool(max_words and len(clean.split()) > max_words)
+        raw_notation = bool(max_words and _raw_word_notation(clean))
+        if check["passed"] and not flags and not too_long and not raw_notation:
             return clean
         correction = "\nأعد كتابة القسم كاملاً دون نصوص مؤقتة."
+        if too_long:
+            correction += f" تجاوزت ميزانية {max_words} كلمة؛ اختصر التكرار مع الحفاظ على الحقائق والجداول كاملة."
+        if raw_notation:
+            correction += " حوّل المعادلات إلى وصف حسابي واضح دون رموز LaTeX أو مخططات ASCII."
         if flags:
             correction += " لا توجد سجلات تجريبية مثبتة في هذا المسار؛ صف الاختبارات والاستبيانات كخطة مقترحة لا كوقائع منفذة، ولا تدّع امتثالاً معتمداً. لا تحذف التحليل العلمي."
     return ""
@@ -1273,6 +1306,9 @@ def _build_word_doc(
             # فحص النص الفعلي بعد الحفظ، بما في ذلك خلايا الجداول.
             paragraphs = [p.text for p in reopened.paragraphs]
             paragraphs.extend(c.text for t in reopened.tables for r in t.rows for c in r.cells)
+            if full_project and _raw_word_notation("\n".join(paragraphs)):
+                send_msg(cid, "بقي تنسيق رياضي أو مخطط نصي خام؛ لم يتم إرسال البحث.")
+                return False
             check = validate_section_content("المستند النهائي", "\n".join(paragraphs), min_words=30)
             if not check["passed"]:
                 send_msg(cid, "لم يجتز ملف Word النهائي فحص المحتوى؛ لم يتم إرساله.")
@@ -1678,13 +1714,16 @@ def make_word(cid: str, msg: str) -> bool:
                 f"6. ما تمت تغطيته في الأقسام السابقة (تجنب تكراره):\n{prev_summary}"
             )
             # القيود العامة تمنع حقن المؤشرات القديمة في كل قسم؛ حقائق المشروع تأتي من الجرد المحلي.
+            if is_albaraa:
+                base_sys_p += "\nالأولوية لهذه القاعدة: تجاهل طلبات التوسع والإسهاب السابقة؛ اكتب فقرات قصيرة مركزة، ولا تكرر التعريفات أو النتائج. بطاقة ليكرت: جدول واحد من 15 معياراً دون درجات، مع مفتاح موجز للمقياس. لا تكرر جرد الملفات الموجود في الملحق."
             sys_p = get_system_prompt_with_constraints(base_sys_p, is_academic=True, project_research=False)
             body = _validated_word_section(sec_title,
                 f"عنوان البحث: {title}\nسياق الطلب كاملاً: {msg}\nالقسم: {sec_title}", sys_p,
                 min_words=30 if sec_title in ("الإهداء", "شكر وتقدير") else 120,
+                max_words=_section_word_budget(sec_title) if is_albaraa else 0,
                 evidence_gate=is_albaraa and any(k in sec_title for k in ("منهجية الدراسة", "Benchmarking", "مناقشة النتائج", "مقياس ليكرت", "خاتمة البحث")))
             if not body:
-                send_msg(cid, f"لم يجتز القسم ({sec_title}) فحص المحتوى أو الأدلة؛ لم يتم إرسال البحث.")
+                send_msg(cid, f"لم يجتز القسم ({sec_title}) فحص المحتوى أو الأدلة أو ميزانية التحرير؛ لم يتم إرسال البحث.")
                 return False
             cleaned_lines: list[str] = []
             for raw_l in body.split("\n"):

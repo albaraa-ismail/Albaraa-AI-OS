@@ -471,7 +471,101 @@ def _numeric_tokens(text: str) -> set[tuple[Decimal, bool]]:
     return {(Decimal(m.group(1)), bool(m.group(2))) for m in _NUMBER.finditer(text.translate(_DIGITS))}
 
 
-# ١٠. بوابة الفحص النصي؛ لا تعتمد البحث أو تعدّل مصدره تلقائياً
+# ١٠. فحص صلاحية محتوى الأقسام قبل بناء المستند
+# لا نستدعي مزوداً آخر هنا ولا نسجل النص الشخصي في السجلات.
+_FAILURE_LINE = re.compile(
+    r"^(?:i(?: am|'m) sorry[, ]*(?:but )?)?i (?:can(?:not|'t)|am unable to) "
+    r"(?:fulfill|fulfil|complete|process|comply with|assist with|help with|provide|generate)\b"
+    r"|^(?:sorry[, ]+(?:but )?)?i (?:can(?:not|'t)|am unable to)\b"
+    r"|^(?:error\s*:|internal server error\b|service unavailable\b|rate limit exceeded\b|too many requests\b|gateway timeout\b)"
+    r"|^(?:عذرا[،, ]*|اعتذر[،, ]*|اسف[،, ]*)?(?:ولكن |لكن )?"
+    r"(?:لا (?:استطيع|يمكنني|يمكننا)|لن (?:استطيع|يمكنني)|تعذر (?:تنفيذ|توليد|معالجة|الاتصال)|جميع محركات الذكاء الاصطناعي مشغولة)",
+    re.IGNORECASE,
+)
+_PLACEHOLDER = re.compile(r"^(?:\[?(?:tbd|todo|insert text here)\]?|\.{3}|…|\[يضاف لاحقا\]|\[ادخل النص هنا\])$", re.I)
+
+
+def _failure_lines(text: str) -> list[int]:
+    """يرصد رسائل الفشل المستقلة لا مجرد ذكر كلمات الرفض في فقرة علمية."""
+    hits = []
+    for i, raw in enumerate(text.splitlines(), 1):
+        line = _normalized(raw).casefold().replace("’", "'").replace("‘", "'")
+        # الاقتباس الصريح قد يكون مثالاً علمياً مشروعاً؛ لا نعده فشلاً تلقائياً.
+        if line.startswith(('>', '"', '«', '“', '`')):
+            continue
+        line = line.lstrip(" #*_⚠️-•")
+        if _FAILURE_LINE.search(line) or _PLACEHOLDER.fullmatch(line):
+            hits.append(i)
+    return hits
+
+
+def validate_section_content(title: str, body: str, *, min_words: int = 30,
+                             allow_empty: bool = False) -> dict[str, Any]:
+    """فحص محافظ لقسم واحد؛ الحد الأدنى قابل للضبط حسب طبيعة القسم."""
+    if not isinstance(title, str) or not isinstance(body, str):
+        raise TypeError("عنوان القسم ومحتواه يجب أن يكونا نصين.")
+    if type(min_words) is not int or min_words < 0:
+        raise ValueError("الحد الأدنى للكلمات غير صالح.")
+    lines = [line for line in body.splitlines() if _normalized(line.strip(" #*")) != _normalized(title)]
+    content = "\n".join(lines).strip()
+    count = len(re.findall(r"[^\W_]+", content, flags=re.UNICODE))
+    failures = _failure_lines(content)
+    checks = {
+        "nonempty": bool(content) or allow_empty,
+        "minimum_words": (allow_empty and not content) or count >= min_words,
+        "no_failure_messages": not failures,
+        "encoding": not bool(re.search(r"(?:[ØÙ][\u0080-\u00bf])|\ufffd", content)),
+    }
+    issues = [message for key, message in (
+        ("nonempty", "القسم فارغ."), ("minimum_words", "القسم أقصر من الحد المحدد."),
+        ("no_failure_messages", "رصد رسالة تعذر أو نصاً مؤقتاً داخل القسم."),
+        ("encoding", "رصد تشوهاً محتملاً في الترميز."),
+    ) if not checks[key]]
+    return {"passed": not issues, "checks": checks, "issues": issues,
+            "word_count": count, "failure_line_numbers": failures}
+
+
+def validate_research_sections(sections: list[tuple[str, str, bool]], *,
+                               required_titles: tuple[str, ...] = (),
+                               generated_titles: tuple[str, ...] = ("فهرس المحتويات",),
+                               min_words: int = 30,
+                               require_cv: bool = False,
+                               cv_text: str = "") -> dict[str, Any]:
+    """بوابة قبل التجميع: الفهرس الآلي مستثنى من الفراغ، والسيرة تحتاج بيانات مستقلة.
+
+    يحدد المستدعي العناوين المطلوبة من خطة البحث الفعلية، ويزود السيرة فقط بإذن صاحبها.
+    لا يثبت هذا الفحص صحة البيانات أو المراجع ولا يمنح اعتماداً نهائياً.
+    """
+    issues = []
+    reports = []
+    present = set()
+    generated = {_normalized(t) for t in generated_titles}
+    for title, body, _ in sections:
+        key = _normalized(title)
+        if key in present:
+            issues.append(f"عنوان قسم مكرر: {title}")
+        present.add(key)
+        auto = key in generated
+        report = validate_section_content(title, body, min_words=0 if auto else min_words, allow_empty=auto)
+        reports.append({"title": title, **report})
+        issues.extend(f"{title}: {msg}" for msg in report["issues"])
+    for title in required_titles:
+        if _normalized(title) not in present:
+            issues.append(f"قسم مطلوب غير موجود: {title}")
+    if not sections:
+        issues.append("لا توجد أقسام للفحص.")
+    if require_cv:
+        cv = validate_section_content("السيرة الذاتية", cv_text, min_words=5)
+        # لا يكفي العنوان أو الإهداء؛ يتوقع نص السيرة المعتمد من المستدعي.
+        fields = ("التخصص", "المؤهل", "التعليم", "المهارات", "الخبرات", "الدورات", "الجهة التدريبية")
+        if not cv["passed"] or not any(_normalized(f) in _normalized(cv_text) for f in fields):
+            issues.append("السيرة الذاتية المطلوبة لا تحتوي على بيانات مستقلة كافية ومعتمدة من المستدعي.")
+    return {"passed": not issues, "issues": issues, "sections": reports,
+            "human_review_required": True, "references_verified": False,
+            "page_count_verified": False}
+
+
+# ١١. بوابة الفحص النصي؛ لا تعتمد البحث أو تعدّل مصدره تلقائياً
 def validate_research_document(full_text: str, *, profile: str = "albaraa") -> dict[str, Any]:
     """يحافظ على مفاتيح النتيجة القديمة ويبين حدود الفحص بوضوح.
 
@@ -495,6 +589,8 @@ def validate_research_document(full_text: str, *, profile: str = "albaraa") -> d
 
     check("nonempty", bool(normalized), "محتوى البحث فارغ.")
     check("encoding", not bool(re.search(r"(?:[ØÙ][\u0080-\u00bf])|\ufffd", full_text)), "رصد علامات محتملة لتشوه ترميز النص.")
+    check("no_failure_messages", not _failure_lines(full_text),
+          "رصد رسالة تعذر أو نصاً مؤقتاً داخل البحث.")
     if profile == "albaraa":
         # استمد القيم من الإعدادات المشتركة بدلاً من تكرار الأرقام في الكود.
         for key, data in APPROVED_KPIS.items():
@@ -534,7 +630,7 @@ def validate_research_document(full_text: str, *, profile: str = "albaraa") -> d
         "estimated_pages": estimated_pages, "issues": issues,
         "truncated_samples": truncated[:3], "cleaned_text": cleaned_text,
         "checks": checks, "warnings": warnings, "profile": profile,
-        "scope": "فحص مؤشرات نصية فقط؛ لا يثبت صحة المراجع أو النتائج أو اكتمال الأقسام.",
+        "scope": "فحص مؤشرات نصية ورسائل الفشل؛ لا يثبت صحة المراجع أو النتائج أو اكتمال الأقسام. استخدم فحص الأقسام قبل التجميع.",
         "page_count_verified": False, "references_verified": False,
         "ready_for_presentation": False,
     }

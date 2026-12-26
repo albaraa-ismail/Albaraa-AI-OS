@@ -1,3 +1,6 @@
+# -*- coding: utf-8 -*-
+"""مصنع المستندات والعروض والجداول ولوحات القيادة في المنظومة."""
+
 import base64
 import gc
 import json
@@ -48,10 +51,6 @@ ALBARAA_TRIGGERS = (
     "albaraa",
     "أكاديمية التعلم",
     "أكاديمية التعلّم",
-    "مشروع تخرج",
-    "بحث التخرج",
-    "تدريب تعاوني",
-    "التدريب التعاوني",
 )
 
 SAVED_LOGOS_DIRS = ("assets/logos", "static/logos", "logos", "/tmp/saved_logos")
@@ -82,6 +81,8 @@ _FILE_TYPO_FIXES: dict[str, str] = {
     "بمهام التخط": "بمهام التخطيط",
 }
 
+
+# ────────── 1. تنظيف النص وتحديد نوع الطلب ──────────
 
 def _clean_generated_text(text: str) -> str:
     """تنظيف النصوص المولدة من الرموز غير المدعومة والتداخلات البرمجية."""
@@ -114,7 +115,7 @@ def _ar_text(text: Any, max_len: int = 0) -> str:
     if not s or not re.search(r"[\u0600-\u06FF]", s):
         return s
     try:
-        return arabic_reshaper.reshape(s)
+        return get_display(arabic_reshaper.reshape(s))
     except Exception:
         return s
 
@@ -157,6 +158,8 @@ def _detect_font(msg: str) -> str:
             return font
     return "Cairo"
 
+
+# ────────── 2. الشعارات والمصادر والرسومات ──────────
 
 def _get_saved_local_or_db_logos(max_logos: int = 2) -> list[str]:
     """جلب الشعارات الرسمية بخلفية شفافة بالترتيب الرسمي: المؤسسة العامة للتدريب التقني والمهني ثم أكاديمية التعلم."""
@@ -282,12 +285,14 @@ def _fetch_real_academic_refs(topic: str, limit: int = 18) -> tuple[str, str]:
         client = arxiv.Client()
         search = arxiv.Search(query=en_topic, max_results=max(6, limit // 2), sort_by=arxiv.SortCriterion.Relevance)
         for r in client.results(search):
+            if len(refs_apa) >= limit:
+                break
             norm_t = (r.title or "").strip().lower()
             if not norm_t or norm_t in seen_titles:
                 continue
             seen_titles.add(norm_t)
-            authors = ", ".join([a.name for a in r.authors[:3]]) or "Research Team"
-            year = min(r.published.year, 2026) if r.published else 2025
+            authors = ", ".join([a.name for a in r.authors[:3]]) or "مؤلف غير محدد"
+            year = r.published.year if r.published else "دون تاريخ"
             summary = _clean_generated_text((r.summary or "").replace("\n", " "))[:1400]
             clean_title = _clean_generated_text((r.title or "").replace("\n", " "))
             refs_apa.append(f"{authors} ({year}). {clean_title}. arXiv preprint arXiv:{r.get_short_id()}.")
@@ -310,9 +315,9 @@ def _fetch_real_academic_refs(topic: str, limit: int = 18) -> tuple[str, str]:
                 if norm_t in seen_titles:
                     continue
                 seen_titles.add(norm_t)
-                auths = ", ".join([a.name for a in (item.authors or [])[:3] if getattr(a, "name", None)]) or "Research Team"
-                venue = getattr(item, "venue", None) or "International Journal of Artificial Intelligence"
-                year = min(int(raw_y), 2026)
+                auths = ", ".join([a.name for a in (item.authors or [])[:3] if getattr(a, "name", None)]) or "مؤلف غير محدد"
+                venue = getattr(item, "venue", None) or "جهة نشر غير محددة"
+                year = int(raw_y)
                 abstract = _clean_generated_text((getattr(item, "abstract", None) or "").replace("\n", " "))[:1400]
                 clean_raw_t = _clean_generated_text(raw_t)
                 refs_apa.append(f"{auths} ({year}). {clean_raw_t}. {venue}.")
@@ -322,13 +327,13 @@ def _fetch_real_academic_refs(topic: str, limit: int = 18) -> tuple[str, str]:
                     break
         except Exception:
             pass
-    return "\n".join(refs_apa), "\n\n".join(refs_abstracts)
+    return "\n".join(refs_apa[:limit]), "\n\n".join(refs_abstracts[:limit])
 def _fetch_visual(query: str, out_path: str) -> str:
     """يجلب المخطط المعماري النظيف باللغة العربية أولاً، مع توليد صورة توضيحية احتياطية عند الحاجة."""
     try:
         from multimodal.quality_engine import render_architecture_diagram
 
-        arch_path = render_architecture_diagram(os.path.basename(out_path))
+        arch_path = render_architecture_diagram(os.path.basename(out_path)) if _is_albaraa_thesis(query) else ""
         if arch_path and os.path.exists(arch_path) and os.path.getsize(arch_path) > 5000:
             return arch_path
     except Exception:
@@ -410,7 +415,11 @@ def _make_word_chart(title: str, labels: list[str], values: list[float], out_pat
 
 def _drop(*paths: str) -> None:
     """يحذف الملفات المؤقتة فقط مع حماية الشعارات الدائمة المحفوظة."""
-    protected = {a.get("local_path", "") for a in get_system_assets().values()}
+    try:
+        protected = {a.get("local_path", "") for a in get_system_assets().values()}
+    except Exception:
+        # لا تجعل تعطل مخزن الأصول سبباً لفشل تسليم الملف.
+        protected = set()
     for p in paths:
         if not p or not os.path.exists(p):
             continue
@@ -421,6 +430,8 @@ def _drop(*paths: str) -> None:
         except OSError:
             pass
 
+
+# ────────── 3. تقرير مؤشرات الأداء ──────────
 
 def make_kpi(cid: str) -> None:
     import openpyxl
@@ -470,6 +481,8 @@ def make_kpi(cid: str) -> None:
     del wb
     gc.collect()
 
+# ────────── 4. محرك بناء مستندات Word ──────────
+
 def _build_word_doc(
     cid: str,
     title: str,
@@ -490,7 +503,7 @@ def _build_word_doc(
     from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement, parse_xml
-    from docx.oxml.ns import nsdecls
+    from docx.oxml.ns import nsdecls, qn
     from docx.shared import Inches, Mm, Pt, RGBColor
 
     doc = Document()
@@ -579,6 +592,10 @@ def _build_word_doc(
             )
         )
         rpr.append(OxmlElement("w:rtl"))
+        # حجم الخط العربي مستقل عن حجم الخط اللاتيني في Word.
+        sz_cs = OxmlElement("w:szCs")
+        sz_cs.set(qn("w:val"), str(round(size * 2)))
+        rpr.append(sz_cs)
         return p
 
     def _append_albaraa_cv_page() -> None:
@@ -762,19 +779,21 @@ def _build_word_doc(
             _add(doc, f"تاريخ الإصدار: {today_dates()}", 12, False, (100, 116, 139), 12, 2, align=WD_ALIGN_PARAGRAPH.CENTER)
         doc.add_page_break()
 
+    # ربط الفهرس بعناوين الأقسام الفعلية بدلاً من تخمين أرقام الصفحات.
     def _add_bookmark(paragraph: Any, bm_name: str, bm_id: int) -> None:
         start = OxmlElement("w:bookmarkStart")
-        start.set(f"{{{nsdecls('w').split('\"')[1]}}}id", str(bm_id))
-        start.set(f"{{{nsdecls('w').split('\"')[1]}}}name", bm_name)
+        start.set(qn("w:id"), str(bm_id))
+        start.set(qn("w:name"), bm_name)
         end = OxmlElement("w:bookmarkEnd")
-        end.set(f"{{{nsdecls('w').split('\"')[1]}}}id", str(bm_id))
-        paragraph._p.insert(0, start)
+        end.set(qn("w:id"), str(bm_id))
+        paragraph._p.insert(1 if paragraph._p.pPr is not None else 0, start)
         paragraph._p.append(end)
 
     def _add_pageref(paragraph: Any, bm_name: str) -> None:
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         paragraph._p.get_or_add_pPr().append(OxmlElement("w:bidi"))
         fld = parse_xml(r'<w:fldSimple %s w:instr="PAGEREF %s \h"/>' % (nsdecls("w"), bm_name))
+        fld.set(qn("w:dirty"), "true")
         paragraph._p.append(fld)
 
     _MODULE_TYPO_FIXES: dict[str, str] = {
@@ -811,14 +830,9 @@ def _build_word_doc(
         # منع انقسام خلايا الجداول بتوحيد الأسطر داخل الخلية الواحدة بفاصل نقطة وسطية
         t = re.sub(r"<br\s*/?>", " • ", t, flags=re.IGNORECASE)
         t = re.sub(r"<[^>]+>", " ", t)
-        t = re.sub(r"[#*`_~]+", "", t)
+        t = re.sub(r"[#*`~]+", "", t)
         t = re.sub(r"\s*\n+\s*", " • ", t)
-        t = re.sub(r"\bROT-?13\b", "سياسة تدوير المفاتيح (Key Rotation Policy)", t, flags=re.IGNORECASE)
-        t = t.replace("نظام الحماية الوطنية للبيانات", "نظام حماية البيانات الشخصية (PDPL)")
-        t = t.replace("15 مقررًا تخصصيًا", "16 مقررًا تخصصيًا")
-        t = re.sub(r"\b26\s*(?:وحدة|ملفاً|ملفا|ملف)\b", "28 ملفاً برمجياً", t)
-        for wrong_f, right_f in _MODULE_TYPO_FIXES.items():
-            t = t.replace(wrong_f, right_f)
+
         t = re.sub(r"(?:\s*•\s*){2,}", " • ", t)
         return re.sub(r"[ \t]+", " ", t).strip(" •")
 
@@ -923,12 +937,7 @@ def _build_word_doc(
         clean_body = _clean_generated_text(body)
         clean_body = re.sub(r"<br\s*/?>", "\n", clean_body, flags=re.IGNORECASE)
         clean_body = re.sub(r"<[^>]+>", " ", clean_body)
-        clean_body = re.sub(r"\bROT-?13\b", "سياسة تدوير المفاتيح (Key Rotation Policy)", clean_body, flags=re.IGNORECASE)
-        clean_body = clean_body.replace("نظام الحماية الوطنية للبيانات", "نظام حماية البيانات الشخصية (PDPL)")
-        clean_body = clean_body.replace("15 مقررًا تخصصيًا", "16 مقررًا تخصصيًا")
-        clean_body = re.sub(r"\b26\s*(?:وحدة|ملفاً|ملفا|ملف)\b", "28 ملفاً برمجياً", clean_body)
-        for wrong_f, right_f in _MODULE_TYPO_FIXES.items():
-            clean_body = clean_body.replace(wrong_f, right_f)
+
 
         norm_sec_title = re.sub(r"^#+\s*", "", sec_title).strip()
         sub_sec_part = norm_sec_title.split("—")[-1].strip() if "—" in norm_sec_title else norm_sec_title
@@ -963,7 +972,8 @@ def _build_word_doc(
 
             is_h = cl.startswith(("#", "أولاً", "ثانياً", "ثالثاً", "رابعاً", "خامساً", "المبحث", "المطلب", "1-", "2-", "3-", "4-", "5-"))
             is_bullet = cl.startswith(("-", "*", "•", "▪", "●", "■", "◆"))
-            txt = f"•  {re.sub(r'^[\-\*\•\▪\●\■\◆\s]+', '', cl)}" if is_bullet else re.sub(r"^#+\s*", "", cl)
+            bullet_text = re.sub(r"^[-*•▪●■◆\s]+", "", cl)
+            txt = f"•  {bullet_text}" if is_bullet else re.sub(r"^#+\s*", "", cl)
             txt = txt.rstrip("*").strip()
             _add(
                 doc,
@@ -982,7 +992,7 @@ def _build_word_doc(
             table_buffer.clear()
 
         if idx == max(2, len(sections) // 2) and not mid_img:
-            if is_thesis:
+            if is_thesis and _is_albaraa_thesis(title):
                 try:
                     from multimodal.quality_engine import render_architecture_diagram
 
@@ -1043,18 +1053,27 @@ def _build_word_doc(
     # إدراج السيرة الذاتية للبراء شرطياً فقط في أبحاثه أو عند طلبها، دون التأثير على البحوث العامة
     has_cv_section = any("السيرة الذاتية" in st for st, _, _ in sections)
     author_str = str(meta.get("author_name", ""))
-    if not has_cv_section and (_is_albaraa_thesis(title) or _is_albaraa_thesis(author_str) or _is_albaraa_thesis(caption)):
+    if not has_cv_section and meta.get("include_private_cv") is True:
         _append_albaraa_cv_page()
 
     fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Document"
     path = f"/tmp/{fname}_{uuid.uuid4().hex[:6]}.docx"
     doc.save(path)
-    send_file(cid, path, f"{fname}.docx", MIME["docx"], caption)
-    BUS.publish(event, {"cid": cid, "title": title})
-    _drop(path, cover, mid_img, chart_img)
+    try:
+        # إعادة فتح الملف للتحقق من سلامة البنية قبل الإرسال.
+        Document(path)
+        if is_thesis:
+            caption += "\nمسودة للمراجعة: حدّث حقول الفهرس في Word وتحقق من عدد الصفحات والمراجع والنتائج قبل الاعتماد."
+        if not send_file(cid, path, f"{fname}.docx", MIME["docx"], caption):
+            raise RuntimeError("تعذر إرسال مستند Word")
+        BUS.publish(event, {"cid": cid, "title": title})
+    finally:
+        _drop(path, cover, mid_img, chart_img)
     del doc
     gc.collect()
 
+
+# ────────── 5. مراجعة النص العلمي ──────────
 
 def _sanitize_thesis_text(text: str, sec_title: str) -> str:
     """ينظف النص المولد من وسوم HTML وMarkdown والهلوسة البرمجية والأخطاء العلمية وتكرار الجداول والمراجع الناقصة."""
@@ -1067,67 +1086,9 @@ def _sanitize_thesis_text(text: str, sec_title: str) -> str:
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
     cleaned = cleaned.replace("**", "").replace("__", "").replace("`", "")
 
-    # 2. تصحيح الأخطاء العلمية والمصطلحات وأسماء الملفات الوهمية
-    replacements = [
-        (r"\bROT-?13\b", "سياسة تدوير المفاتيح (Key Rotation Policy)"),
-        (r"نظام الحماية الوطنية للبيانات", "نظام حماية البيانات الشخصية (PDPL)"),
-        (r"\bweb_server\.py\b", "whatsapp_server.py"),
-        (r"\bdocker-compose\.yml\b", "requirements.txt"),
-        (r"(?<!core/)\bconfig\.py\b", "core/config.py"),
-        (r"6\s*فصول", "3 فصول"),
-        (r"ستة\s*فصول", "ثلاثة فصول"),
-        (r"[▪•]?\s*ملحوظة\s*:?\*?.*", ""),
-        (r"\*\s*كمالًا لهذه المسيرة البحثية.*", ""),
-        (r"إعداد المتدرب\s*/\s*الباحث", "إعداد المتدرب"),
-        (r"إعداد\s*الباحث\s*:", "إعداد المتدرب:"),
-        (r"تآمري", "تكاملي"),
-        (r"36\.88%", "36.8%"),
-        (r"خبرات سادقة", "خبرات سابقة"),
-        (r"متكاملب", "متكاملة"),
-        (r"النمائج", "النتائج"),
-        (r"قنوات الربط والتلغرافيا", "قنوات الربط والرصد اللحظي"),
-        (r"البحث الهجستي", "البحث الهجين"),
-        (r"\\\[[\s\S]*?\\\]", "نسبة التحسن (%) = ((القيمة السابقة - القيمة الحالية) ÷ القيمة السابقة) × 100"),
-        (r"الهيئة العامة للبيانات الضخمة", "الهيئة السعودية للبيانات والذكاء الاصطناعي (سدايا)"),
-        (r"2025[‑\-]2026\s*هـ", "1448-1449هـ"),
-        (r"15\s*مقررًا\s*تخصصيًا", "16 مقررًا تخصصيًا"),
-        (r"\b26\s*(?:وحدة|ملفاً|ملفا|ملف)\b", "28 ملفاً برمجياً"),
-        (r"توضح البيانات الواردة في الجدول أعلاه.*", ""),
-        (r"يوضح الجدول أعلاه جميع.*", ""),
-    ]
-    for pat, rep in replacements:
-        cleaned = re.sub(pat, rep, cleaned, flags=re.IGNORECASE)
-
-    module_fixes = {
-        "whatsappserver.py": "whatsapp_server.py",
-        "eventbus.py": "event_bus.py",
-        "coreai.py": "core_ai.py",
-        "failovercache.py": "failover_cache.py",
-        "autoscheduler.py": "auto_scheduler.py",
-        "iamgateway.py": "iam_gateway.py",
-        "safeguard.py": "safe_guard.py",
-        "vaultmasking.py": "vault_masking.py",
-        "auditledger.py": "audit_ledger.py",
-        "arabicnlp.py": "arabic_nlp.py",
-        "mediareader.py": "media_reader.py",
-        "mediamaker.py": "media_maker.py",
-        "mediavision.py": "media_vision.py",
-        "officetools.py": "office_tools.py",
-        "procapabilities.py": "pro_capabilities.py",
-        "mlintentanomaly.py": "ml_intent_anomaly.py",
-        "rlrouter.py": "rl_router.py",
-        "memoryengine.py": "memory_engine.py",
-        "researchagent.py": "research_agent.py",
-        "builderagent.py": "builder_agent.py",
-        "learningagent.py": "learning_agent.py",
-        "roboticsbridge.py": "robotics_bridge.py",
-        "realtimemonitor.py": "realtime_monitor.py",
-        "evolutionengine.py": "evolution_engine.py",
-        "benchmarklab.py": "benchmark_lab.py",
-        "qualityengine.py": "quality_engine.py",
-    }
-    for wrong_f, right_f in module_fixes.items():
-        cleaned = cleaned.replace(wrong_f, right_f)
+    # 2. تصحيح إملائي محدود؛ لا نستبدل الأرقام أو المعادلات أو أسماء الملفات تخميناً.
+    for wrong, right in (("خبرات سادقة", "خبرات سابقة"), ("النمائج", "النتائج")):
+        cleaned = cleaned.replace(wrong, right)
 
     # 3. السماح بالجداول فقط في الأقسام المحددة وتحويل أي جدول خارجها إلى نقاط نصية مرتبة
     allow_tables = any(
@@ -1165,11 +1126,6 @@ def _sanitize_thesis_text(text: str, sec_title: str) -> str:
             continue
         else:
             table_headers.clear()
-        # تنظيف المراجع الناقصة أو المقطوعة في قسم المراجع
-        if "المراجع" in sec_title and not s_line.startswith(("|", "أولاً", "ثانياً", "ثالثاً", "رابعاً")):
-            if len(s_line) < 45 or not re.search(r"\((?:19|20)\d{2}[a-z]?\)", s_line):
-                continue
-
         lines_out.append(s_line)
 
     return "\n".join(lines_out)
@@ -1179,6 +1135,8 @@ def _safe_url(domain: str, path: str = "") -> str:
     return "https" + ":" + "//" + domain + path
 
 
+# ────────── 6. إعداد الأبحاث والتقارير ──────────
+
 def make_word(cid: str, msg: str) -> None:
     low_msg = msg.lower()
     is_deep_thesis = _is_academic_thesis(msg)
@@ -1186,7 +1144,7 @@ def make_word(cid: str, msg: str) -> None:
     is_ac = is_deep_thesis or any(
         k in low_msg for k in ("بحث", "علمي", "أكاديمي", "اكاديمي", "دراسة", "مراجع")
     )
-    contract = build_unified_contract()
+    contract = build_unified_contract() if is_albaraa else {}
 
     if is_deep_thesis:
         send_msg(
@@ -1212,7 +1170,7 @@ def make_word(cid: str, msg: str) -> None:
         title = info.get("title") or (
             "تطبيق الذكاء الاصطناعي في تصميم وبناء منظومات متعددة الوكلاء: دراسة حالة نظام Albaraa-AI-OS"
             if is_albaraa
-            else "دراسة علمية تحليلية متكاملة في تطبيقات الذكاء الاصطناعي الحديثة"
+            else _clean_title(msg)
         )
         logos = _extract_and_fetch_logos(msg, max_logos=2)
         real_refs, real_abstracts = _fetch_real_academic_refs(title, limit=18)
@@ -1231,13 +1189,12 @@ def make_word(cid: str, msg: str) -> None:
             k in low_msg for k in ("40 صفحة", "بحث شامل", "بحث متكامل", "كامل الفصول")
         )
 
-        cv_dict = get_albaraa_cv_dict() if is_albaraa else {}
+        cv_dict = {}  # لا ترسل سجل السيرة الخاص إلى مزود التوليد تلقائياً.
         gh_link = cv_dict.get("github") or _safe_url("github.com", "/albaraa-ismail")
         li_link = cv_dict.get("linkedin") or _safe_url("linkedin.com", "/in/albaraa-ismail")
         profile_facts = (
             "بيانات المتدرب المعتمدة (للاستخدام في الغلاف والإهداء والسيرة الذاتية فقط — يُمنع وضع أرقام مؤشرات الأداء هنا):\n"
             f"- الاسم: {cv_dict.get('name', 'البراء بن إسماعيل ميان')}\n"
-            f"- موقع الإقامة والتواصل: {cv_dict.get('location', 'الرياض، المملكة العربية السعودية')} | الجوال: {cv_dict.get('phone', '0574575336')} | البريد: {cv_dict.get('email', 'albaraamayyan2@gmail.com')}\n"
             f"- الروابط المهنية: {gh_link} | {li_link}\n"
             f"- المؤهل والتخصص: {cv_dict.get('education', 'دبلوم الذكاء الاصطناعي — أكاديمية التعلم، الرياض (معتمد من المؤسسة العامة للتدريب التقني والمهني)')}.\n"
             "- الخطة الدراسية المنجزة (16 مقرراً تخصصياً + التدريب التعاوني 3 أشهر ونصف): مقدمة في تطبيقات الحاسب، الخوارزميات والمنطق، مقدمة في الذكاء الاصطناعي، أساسيات البرمجة بالبايثون، تطبيقات الحاسب المتقدمة، علم البيانات وتحليلها، خوارزميات البحث، خوارزميات الذكاء الاصطناعي، تعلّم الآلة، أساسيات قواعد البيانات، النظم الخبيرة، معالجة اللغات الطبيعية والصورة الرقمية، موضوعات مختارة في الذكاء الاصطناعي، التعلم العميق، التعلم المعزّز، والروبوتية.\n"
@@ -1374,21 +1331,33 @@ def make_word(cid: str, msg: str) -> None:
                 "اعرض جدولاً فنياً شاملاً ومكتملاً من 4 أعمدة (م | المسار والوحدة البرمجية | المدخلات والمخرجات التشغيلية | آلية ضمان الجودة والاعتمادية) يوثق جميع ملفات المنظومة البرمجية الحقيقية (28 صفاً مكتملاً من صف 1 إلى صف 28 دون اختصار أو وضع نقاط): يبدأ بالصف 1 (main.py)، الصف 2 (whatsapp_server.py)، ثم ملفات النواة الـ 6 (صفوف 3-8)، ثم الأمن الـ 4 (صفوف 9-12)، ثم الوسائط المتعددة الـ 7 (صفوف 13-19)، ثم الذكاء والذاكرة الـ 6 (صفوف 20-25)، ثم القنوات الروبوتية (صف 26: channels/robotics_bridge.py)، ثم الرصد والتقييم الـ 3 كاملة (صف 27: telemetry/realtime_monitor.py، صف 28: telemetry/evolution_engine.py و telemetry/benchmark_lab.py مع الإشارة لملفات البيئة requirements.txt و Dockerfile). التزم إلزامياً بكتابة محتوى كل خلية في سطر واحد متصل دون ضغط Enter داخل الخلية، وادمج المدخلات والمخرجات في خلية واحدة مفصولة بـ (•) مثل: (المدخل: ... • المخرج: ...) حتى لا ينكسر أي صف إلى سطرين في المستند.",
             ),
         ])
+        if not is_albaraa:
+            full_plan = [
+                ("الإهداء والسيرة الذاتية", True, "اكتب إهداءً موجزاً؛ اترك بيانات السيرة غير المقدمة فارغة دون اختلاق."),
+                ("شكر وتقدير", True, "شكر موجز دون اختلاق أسماء أو جهات."),
+                ("فهرس المحتويات", True, ""),
+                ("ملخص البحث", True, "ملخص الموضوع والمنهج وحدود الأدلة دون نتائج مختلقة."),
+                ("الفصل الأول: الإطار العام للبحث", True, "المقدمة والمشكلة والأهمية والأهداف والتساؤلات."),
+                ("الفصل الثاني: الإطار النظري والدراسة العملية", True, f"حلل الأدبيات والمنهج والعينة إن توفرت. لا تختلق تجربة. المصادر: {real_abstracts[:8000]}"),
+                ("الفصل الثالث: النتائج والتوصيات", True, "قارن النظرية بالتطبيق وفق الأدلة المتاحة، ثم التوصيات والخاتمة."),
+                ("قائمة المراجع", True, "المراجع المسترجعة فقط."),
+                ("الملاحق", True, "أدوات الدراسة المقترحة مع بيان أنها غير منفذة إن لم تتوفر بيانات."),
+            ]
         plan = full_plan[:4] if is_partial_custom else full_plan
 
         try:
-            contract = build_unified_contract() or contract
+            contract = (build_unified_contract() or contract) if is_albaraa else {}
         except Exception:
             contract = contract or {}
 
         contract_prompt_block = contract.get("prompt_block", "")
-        metrics_list = contract.get("metrics") or [
+        metrics_list = (contract.get("metrics") or [
             {"label": "سرعة إنجاز المهام البحثية والمكتبية", "before": "180 دقيقة", "after": "12 دقيقة", "improvement_pct": "93.3"},
             {"label": "دقة الهيكلة والالتزام بالمعايير", "before": "68.0%", "after": "96.0%", "improvement_pct": "41.2"},
             {"label": "تقليل الجهد اليدوي والتنسيق المتكرر", "before": "100% يدوي", "after": "10.5% إشراف", "improvement_pct": "89.5"},
             {"label": "موثوقية التوثيق وسلامة المراجع", "before": "72.0%", "after": "98.5%", "improvement_pct": "36.8"},
             {"label": "استمرارية الخدمة وتوافر النظام", "before": "85.0%", "after": "99.8%", "improvement_pct": "17.4"},
-        ]
+        ]) if is_albaraa else []
         metrics_summary = "\n".join(
             [
                 f"- {m.get('label', '')}: قبل ({m.get('before', '')}) -> بعد ({m.get('after', '')}) | نسبة التحسن: {m.get('improvement_pct', '')}%"
@@ -1415,6 +1384,9 @@ def make_word(cid: str, msg: str) -> None:
             if not instruction:
                 sections.append((sec_title, "", new_page))
                 continue
+            if "قائمة المراجع" in sec_title:
+                sections.append((sec_title, real_refs or "لم تتوفر مراجع مسترجعة؛ يلزم استكمال التوثيق قبل الاعتماد.", new_page))
+                continue
             prev_summary = "\n".join(covered_outline[-8:]) if covered_outline else "لا يوجد (هذا بداية البحث)."
             allow_repo_list = any(k in sec_title for k in ("المبحث الثاني: الهندسة المعمارية", "الملحق (2)"))
             section_repo_block = (
@@ -1433,6 +1405,7 @@ def make_word(cid: str, msg: str) -> None:
             base_sys_p = (
                 f"أنت كاتب وباحث أكاديمي محترف تكتب بأسلوب بشري طبيعي سلس وواضح بعيد عن الحشو والتكرار الآلي. تكتب الآن القسم ({sec_title}) من بحث التدريب التعاوني.\n"
                 f"المتطلب الدقيق لهذا القسم:\n{instruction}\n\n"
+                "لا تخترع بيانات أو نتائج أو مراجع؛ وضح حدود الأدلة المتاحة. مؤشرات المشروع من البحث السابق وليست قياساً حياً.\n"
                 f"{metrics_block}"
                 f"{section_repo_block}\n"
                 "قواعد صارمة لمنع التكرار وضمان الجودة وتجاوز 45 صفحة:\n"
@@ -1470,7 +1443,7 @@ def make_word(cid: str, msg: str) -> None:
             for raw_l in body.split("\n"):
                 norm_l = re.sub(r"\s+", " ", raw_l).strip()
                 if len(norm_l) not in range(56) and not norm_l.startswith("|"):
-                    sig = norm_l[:90]
+                    sig = norm_l
                     if sig in seen_sentences:
                         continue
                     seen_sentences.add(sig)
@@ -1507,7 +1480,7 @@ def make_word(cid: str, msg: str) -> None:
             thesis_subtitle,
             sections,
             _detect_font(msg),
-            f"🎓 تم إنجاز البحث الأكاديمي الشامل (A4، خط 14) مع الشعارات الرسمية والمراجع الحقيقية: *{title}*",
+            f"🎓 تم إعداد مسودة البحث الأكاديمي (A4، خط 14): *{title}*",
             "office.deep_research_exported",
             with_cover=True,
             chart_data=chart_d,
@@ -1533,7 +1506,7 @@ def make_word(cid: str, msg: str) -> None:
 
     contract_exec: dict[str, Any] = {}
     try:
-        contract_exec = build_unified_contract() or {}
+        contract_exec = (build_unified_contract() or {}) if is_albaraa else {}
     except Exception:
         contract_exec = {}
 
@@ -1741,6 +1714,8 @@ def make_word(cid: str, msg: str) -> None:
         is_thesis=False,
     )
 
+# ────────── 7. الجداول ولوحات Excel ──────────
+
 def make_excel(cid: str, msg: str) -> None:
     import matplotlib
     import openpyxl
@@ -1774,7 +1749,7 @@ def make_excel(cid: str, msg: str) -> None:
         "أنت محلل بيانات وخبير تصميم لوحات قيادة Excel. بالاعتماد على البيانات أعلاه، أنشئ 3 أقسام مفصولة بسطر === فقط:\n"
         "1: عنوان رسمي للتقرير (3 إلى 6 كلمات بدون أفعال أمر).\n"
         "2: جدول بيانات من 10 صفوف (صف عناوين + 9 صفوف بيانات حقيقية ومختلفة تماماً تخص موضوع الطلب دون أي تكرار) بـ 6 أعمدة مفصولة بـ | فقط:\n"
-        "البند أو العنصر | التصنيف | القسم أو النطاق | المحقق الفعلي (رقم 75-115) | المستهدف (رقم 85-100) | الإجراء التطويري\n"
+        "البند أو العنصر | التصنيف | القسم أو النطاق | قيمة رقمية مسترجعة أو تقديرية | قيمة مستهدفة رقمية | الإجراء التطويري\n"
         "3: ملخص تنفيذي من 3 توصيات استراتيجية عملية بدون رموز نجمية أو وسوم HTML.\n"
         "التزم بالفصل بـ === بدون مقدمات."
     )
@@ -1797,6 +1772,8 @@ def make_excel(cid: str, msg: str) -> None:
     ws_dash.sheet_view.showGridLines = False
     ws_data = wb.create_sheet("سجل البيانات والتحليل")
     ws_data.sheet_view.rightToLeft = True
+    # البيانات المولدة ليست قياسات فعلية ما لم يتحقق المستخدم من مصادرها.
+    summary = "تنبيه: القيم المولدة أو الاحتياطية تقديرية وغير معتمدة حتى التحقق من مصادرها.\n" + summary
 
     def _fill(hx: str) -> PatternFill:
         return PatternFill(start_color=hx, end_color=hx, fill_type="solid")
@@ -1890,6 +1867,8 @@ def make_excel(cid: str, msg: str) -> None:
 
         for c_i, val in enumerate(entries, 1):
             c = ws_data.cell(idx, c_i, val)
+            if isinstance(val, str) and c_i not in (7, 8):
+                c.data_type = "s"
             c.border = brd
             c.font = Font(color="0F172A", size=11, bold=(c_i in (1, 2, 7, 9)))
             c.alignment = aln_c if c_i in (1, 5, 6, 7, 8, 9) else aln_r
@@ -2034,19 +2013,22 @@ def make_excel(cid: str, msg: str) -> None:
     ws_dash.row_dimensions[28].height = 28
     ws_dash.merge_cells("B28:M33")
     ws_dash["B28"] = summary.replace("**", "").replace("###", "").replace("##", "").strip()
+    ws_dash["B28"].data_type = "s"
     ws_dash["B28"].fill, ws_dash["B28"].font, ws_dash["B28"].border = f_white, Font(color="1E293B", size=11), brd
     ws_dash["B28"].alignment = Alignment(horizontal="right", vertical="top", wrap_text=True)
 
     safe_fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Dashboard"
     path = f"/tmp/{safe_fname}_{uuid.uuid4().hex[:6]}.xlsx"
     wb.save(path)
-    send_file(
+    if not send_file(
         cid,
         path,
         f"{safe_fname}.xlsx",
         MIME["xlsx"],
         f"📊 تم إعداد لوحة القيادة: *{title}*\n✨ تشمل: الشعارات الرسمية + بطاقات المؤشرات + سجل البيانات وخطة التطوير.",
-    )
+    ):
+        _drop(path, chart_img)
+        raise RuntimeError("تعذر إرسال ملف Excel")
 
     BUS.publish("office.excel_exported", {"cid": cid, "title": title})
     tmp_logos = [lp for lp in (logos or []) if lp.startswith("/tmp/") and not lp.startswith("/tmp/albaraa_logos")]
@@ -2054,15 +2036,20 @@ def make_excel(cid: str, msg: str) -> None:
     del wb
     gc.collect()
 
+# ────────── 8. العروض التقديمية والحركات ──────────
+
 def _inject_slide_animation(slide: Any) -> None:
     from lxml import etree
 
-    try:
-        ns_p = "http" + ":" + "//" + "schemas.openxmlformats.org/presentationml/2006/main"
-        trans_xml = f'<p:transition xmlns:p="{ns_p}" spd="med"><p:fade/></p:transition>'
-        slide._element.append(etree.fromstring(trans_xml))
-    except Exception:
-        pass
+    ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    root = slide._element
+    for old in root.findall(f"{{{ns}}}transition"):
+        root.remove(old)
+    trans = etree.Element(f"{{{ns}}}transition", spd="med", advClick="1")
+    etree.SubElement(trans, f"{{{ns}}}fade")
+    index = next((i for i, child in enumerate(root) if etree.QName(child).localname in ("timing", "extLst")), len(root))
+    root.insert(index, trans)
+
 
 def make_pptx(cid: str, msg: str) -> None:
     from pptx import Presentation
@@ -2084,7 +2071,7 @@ def make_pptx(cid: str, msg: str) -> None:
 
     contract_ppt: dict[str, Any] = {}
     try:
-        contract_ppt = build_unified_contract() or {}
+        contract_ppt = (build_unified_contract() or {}) if is_albaraa_ppt else {}
     except Exception:
         contract_ppt = {}
 
@@ -2315,18 +2302,23 @@ def make_pptx(cid: str, msg: str) -> None:
     fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Presentation"
     path = f"/tmp/{fname}_{uuid.uuid4().hex[:6]}.pptx"
     prs.save(path)
-    send_file(
+    Presentation(path)
+    if not send_file(
         cid,
         path,
         f"{fname}.pptx",
         MIME["pptx"],
         f"📽️ تم تصميم العرض التقديمي الاحترافي المدعوم بالشعارات والرسوم والمخططات: *{title}*",
-    )
+    ):
+        _drop(path, *temp_imgs)
+        raise RuntimeError("تعذر إرسال عرض PowerPoint")
     BUS.publish("office.pptx_exported", {"cid": cid, "title": title})
     tmp_logos = [lp for lp in (logos or []) if lp.startswith("/tmp/") and not lp.startswith("/tmp/albaraa_logos")]
     _drop(path, *temp_imgs, *tmp_logos)
     del prs
     gc.collect()
+
+# ────────── 9. لوحات القيادة ودليل Power BI ──────────
 
 def make_live_powerbi(cid: str, msg: str) -> None:
     send_msg(cid, "📊 جاري بناء لوحة القيادة التفاعلية الحية وتجهيز رابط التعديل المباشر...")
@@ -2377,6 +2369,7 @@ def make_live_powerbi(cid: str, msg: str) -> None:
                 ["سرعة الاستجابة", "التقنية", "91", "90", "ممتاز"],
             ],
         }
+    board["title"] = str(board.get("title", title)) + " — بيانات تحتاج التحقق"
     saved = sb(
         "POST",
         "self_learning_logs",
@@ -2384,7 +2377,9 @@ def make_live_powerbi(cid: str, msg: str) -> None:
     )
 
     rec = next(iter(saved), {}) if isinstance(saved, list) else (saved or {})
-    bid = rec.get("id", 1) if isinstance(rec, dict) else 1
+    bid = rec.get("id") if isinstance(rec, dict) else None
+    if not bid:
+        raise RuntimeError("تعذر حفظ لوحة القيادة؛ لم ينشأ رابط صالح")
     link = f"{RENDER_URL}/board/{bid}" if RENDER_URL else f"/board/{bid}"
     send_msg(
         cid,
@@ -2423,3 +2418,11 @@ def make_powerbi_kit(cid: str, msg: str) -> None:
         is_thesis=False,
     )
 
+
+
+# ────────── 10. إنشاء عرض مرتبط بمستند Word ──────────
+
+def build_pptx_from_word(docx_path: str, out_path: str = "") -> str:
+    """واجهة داخلية تستقبل مسار مستند يملكه المستدعي وتعيد مسار العرض الناتج."""
+    from intelligence.presentation_agent import build_presentation_from_docx
+    return build_presentation_from_docx(docx_path, out_path)

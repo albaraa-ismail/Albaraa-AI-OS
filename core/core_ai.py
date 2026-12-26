@@ -1,9 +1,13 @@
+# -*- coding: utf-8 -*-
+# نواة الاتصال بالمزودين وإدارة الاستجابة والإرسال.
 import base64
 import hashlib
 import json
 import os
 import re
 import time
+import threading
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
@@ -12,6 +16,8 @@ import requests
 
 from core.config import (
     ADMIN_PHONE,
+    FAST_TIMEOUT,
+    DEEP_TIMEOUT,
     CF_ACCOUNT,
     CF_TOKEN,
     COHERE_KEYS,
@@ -38,8 +44,6 @@ def _build_url(*parts: str) -> str:
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; AlbaraaTechCopilot/3.0)"})
 
-FAST_TIMEOUT = 25
-DEEP_TIMEOUT = 60
 _BUSY_MODELS: dict[str, float] = {}
 
 DEEP_MODES = {"office", "reasoning", "coding", "agent_deep", "arabic"}
@@ -85,7 +89,8 @@ _rotated = rotated_keys
 _ALERTED_KEYS: set[str] = set()
 
 DISK_CACHE_DIR = Path("cache")
-DISK_CACHE_DIR.mkdir(exist_ok=True)
+_CACHE_LOCK = threading.RLock()
+_ALERT_LOCK = threading.Lock()
 DISK_CACHE_FILE = DISK_CACHE_DIR / "dev_ai_cache.json"
 
 MODE_ROUTING: dict[str, list[str]] = {
@@ -137,7 +142,7 @@ NO_BRANDING_RULE = (
 )
 
 def _disk_cache_key(prompt: str, system: str, mode: str) -> str:
-    raw = f"{mode}:{system}:{prompt}".encode("utf-8")
+    raw = json.dumps([mode, system, prompt], ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -152,26 +157,36 @@ def _get_disk_cache(key: str) -> Optional[str]:
 
 
 def _set_disk_cache(key: str, value: str) -> None:
-    try:
-        data = {}
-        if DISK_CACHE_FILE.exists():
-            data = json.loads(DISK_CACHE_FILE.read_text(encoding="utf-8"))
-        data[key] = value
-        DISK_CACHE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+    # حفظ ذري ومحدود الحجم، ولا يُنشأ الملف إلا عند تفعيل التخزين التطويري.
+    with _CACHE_LOCK:
+        tmp = None
+        try:
+            DISK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            data = {}
+            if DISK_CACHE_FILE.exists():
+                try:
+                    data = json.loads(DISK_CACHE_FILE.read_text(encoding="utf-8"))
+                except (ValueError, OSError):
+                    pass
+            if not isinstance(data, dict):
+                data = {}
+            data.pop(key, None)
+            data[key] = value
+            data = dict(list(data.items())[-200:])
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=DISK_CACHE_DIR, delete=False) as f:
+                tmp = f.name
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, DISK_CACHE_FILE)
+        except OSError:
+            pass
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 def _sanitize_output(text: str, user_prompt: str) -> str:
-    if not text:
-        return text
-    if not any(k in user_prompt.lower() for k in ("albaraa", "البراء", "منظومة")):
-        text = re.sub(r"(?i)\bAlbaraa[\-\s]?AI[\-\s]?OS\b", "النظام", text)
-        text = re.sub(r"(?:تم الإعداد بواسطة|بواسطة منظومة|منظومة البراء)[^\n\.]*", "", text)
-    text = re.sub(r"\(?\s*دراسة\s+(?:محلية\s+)?افتراضية[^\)]*\)?", "", text)
-    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
-    text = re.sub(r"</?(?:ul|ol|li|b|strong|i|em|p|div|span|h[1-6])[^>]*>", "", text, flags=re.I)
-    return text.strip()
+    # لا نحذف وصف الدراسات الافتراضية أو وسوم الكود أو محتوى النتائج.
+    return text.strip() if isinstance(text, str) else ""
 
 
 def _url(*parts: str) -> str:
@@ -179,12 +194,13 @@ def _url(*parts: str) -> str:
 
 
 def _notify_key_depleted(tag: str, detail: str) -> None:
-    if tag in _ALERTED_KEYS:
-        return
-    _ALERTED_KEYS.add(tag)
+    with _ALERT_LOCK:
+        if tag in _ALERTED_KEYS:
+            return
+        _ALERTED_KEYS.add(tag)
     owner = os.environ.get("ADMIN_PHONE", ADMIN_PHONE)
     if owner:
-        msg = f"⚠️ *تنبيه نفاذ الرصيد:*\nالمفتاح `{tag}` انتهى رصيده أو توقف ({detail})، وتم التحويل للمفتاح الاحتياطي تلقائياً."
+        msg = f"⚠️ *تنبيه نفاذ الرصيد:*\nالمفتاح `{tag}` انتهى رصيده أو توقف ({detail})، وستُجرّب البدائل المتاحة."
         send_msg(owner, msg)
 
 
@@ -230,10 +246,10 @@ def sb(method: str, table: str, data: Any = None, q: str = "") -> Any:
     }
     try:
         res = SESSION.request(method_upper, f"{SB_URL}/rest/v1/{table}{q}", headers=headers, json=data, timeout=15)
-        if res.status_code in (200, 201):
-            return res.json()
+        if res.status_code in (200, 201, 204):
+            return res.json() if res.content else []
     except Exception as exc:
-        print(f"SB Err [{table}]: {exc}", flush=True)
+        print(f"تعذر الاتصال بقاعدة البيانات: {type(exc).__name__}", flush=True)
     return fallback
 
 
@@ -247,6 +263,7 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
     chunks = [clean_body[i:i + 3500] for i in range(0, len(clean_body), 3500)]
     last_data = None
     for part in chunks:
+        delivered = False
         for gid, gtok in instances:
             tag = f"GreenAPI:{gid[-4:]}"
             if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(tag):
@@ -258,20 +275,21 @@ def send_msg(chat_id: str, text: str) -> Optional[dict[str, Any]]:
                     last_data = res.json()
                     if hasattr(FAILOVER, "record_success"):
                         FAILOVER.record_success(tag)
-                    print(f"OUT [{gid[-4:]}] -> {target}: {part[:45]}", flush=True)
+                    delivered = True
                     break
-                err_txt = res.text[:140]
-                print(f"WA Err [{gid[-4:]}] [{res.status_code}]: {err_txt}", flush=True)
+                print(f"تعذر إرسال الرسالة: {res.status_code}", flush=True)
                 if res.status_code in (466, 401, 403):
                     if hasattr(FAILOVER, "record_failure"):
                         FAILOVER.record_failure(tag)
-                    _notify_key_depleted(tag, f"كود {res.status_code}")
+                    # لا نرسل تنبيه واتساب من داخل مسار فشل واتساب لتجنب الاستدعاء المتكرر.
                     continue
             except Exception as exc:
-                print(f"WA Conn Err [{gid[-4:]}]: {exc}", flush=True)
+                print(f"تعذر اتصال واتساب: {type(exc).__name__}", flush=True)
                 if hasattr(FAILOVER, "record_failure"):
                     FAILOVER.record_failure(tag)
                 continue
+        if not delivered:
+            return None
     return last_data
 
 def _messages(prompt: str, system: str) -> list[dict[str, str]]:
@@ -290,10 +308,10 @@ def _post(
         res = SESSION.post(url, headers=headers or {"Content-Type": "application/json"}, json=payload, timeout=timeout)
         if res.status_code == 200:
             return res.json(), 200
-        print(f"API Err [{tag}]: {res.status_code} - {res.text[:120]}", flush=True)
+        print(f"خطأ المزود [{tag}]: {res.status_code}", flush=True)
         return None, res.status_code
     except Exception as exc:
-        print(f"Conn Err [{tag}]: {exc}", flush=True)
+        print(f"تعذر اتصال المزود [{tag}]: {type(exc).__name__}", flush=True)
         return None, 0
 
 
@@ -344,15 +362,16 @@ def _ask_gemini(
         "generationConfig": {"temperature": temp, "maxOutputTokens": max_tokens},
         "systemInstruction": {"parts": [{"text": full_sys}]},
     }
-    gem_base = URLS.get("gemini") or _build_url("https://googleapis.com", "/v1beta/models/")
+    gem_base = URLS.get("gemini") or _build_url("generativelanguage.", "googleapis.com", "/v1beta/models/")
     models = GEMINI_DEEP_MODELS if deep else GEMINI_FAST_MODELS
     last_status = 0
     for model in models:
         if time.time() < _BUSY_MODELS.get(model, 0):
             continue
         data, status = _post(
-            f"{gem_base}{model}:generateContent?key={key}",
+            f"{gem_base}{model}:generateContent",
             payload,
+            headers={"x-goog-api-key": key, "Content-Type": "application/json"},
             tag=f"gemini:{model}",
             timeout=timeout,
         )
@@ -450,7 +469,7 @@ def _call_provider(
 
     keys = _rotated(KEY_POOLS.get(provider, []))
     for idx, key in enumerate(keys):
-        key_tag = f"{provider}:{key[-6:]}"
+        key_tag = f"{provider}:{hashlib.sha256(key.encode()).hexdigest()[:12]}"
         if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(key_tag):
             continue
 
@@ -488,15 +507,17 @@ def ai_ask(
     use_cache: bool = True,
 ) -> str:
     dev_mode = os.environ.get("DEV_MODE", "false").lower() == "true"
-    d_key = _disk_cache_key(prompt, system, mode)
+    # المفتاح الدقيق يمنع خلط طلبات الكود أو درجات الحرارة المختلفة.
+    cache_prompt = _disk_cache_key(prompt, system, f"{mode}:{temperature}:{max_tokens}:v2")
+    d_key = cache_prompt
 
-    if dev_mode:
+    if dev_mode and use_cache:
         disk_hit = _get_disk_cache(d_key)
         if disk_hit:
             return _sanitize_output(disk_hit, prompt)
 
     if use_cache:
-        cached = SMART_CACHE.get(prompt, system, mode)
+        cached = SMART_CACHE.get(cache_prompt, "", mode)
         if cached:
             return _sanitize_output(cached, prompt)
 
@@ -506,12 +527,15 @@ def ai_ask(
         reply = _call_provider(provider, prompt, system, temperature, max_tokens, timeout=req_timeout)
         if reply:
             clean_reply = _sanitize_output(reply, prompt)
-            if dev_mode:
+            if dev_mode and use_cache:
                 _set_disk_cache(d_key, clean_reply)
             if use_cache:
-                SMART_CACHE.set(prompt, clean_reply, system, mode)
+                SMART_CACHE.set(cache_prompt, clean_reply, "", mode)
             if hasattr(BUS, "publish"):
-                BUS.publish("ai_response", {"provider": provider, "mode": mode})
+                try:
+                    BUS.publish("ai_response", {"provider": provider, "mode": mode})
+                except Exception:
+                    pass
             return clean_reply
 
     return "عذراً، جميع محركات الذكاء الاصطناعي مشغولة حالياً. يرجى المحاولة بعد قليل."
@@ -532,8 +556,9 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
         for key in _rotated(GEM_KEYS):
             for model in GEMINI_FAST_MODELS:
                 data, status = _post(
-                    f"{gem_base}{model}:generateContent?key={key}",
+                    f"{gem_base}{model}:generateContent",
                     payload,
+                    headers={"x-goog-api-key": key, "Content-Type": "application/json"},
                     tag=f"vision:{model}",
                     timeout=DEEP_TIMEOUT,
                 )
@@ -561,7 +586,7 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
             "role": "user",
             "content": [
                 {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": f"data:{mime_type};base64,{b64_data}"},
+                {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64_data}"}},
             ],
         })
         m_payload = {"model": "pixtral-12b-2409", "messages": msgs, "temperature": 0.2, "max_tokens": 4096}
@@ -578,9 +603,7 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
 
 
 def ai_generate_image(prompt: str) -> Optional[bytes]:
-    if any(k in prompt.lower() for k in ("غلاف", "cover")):
-        return None
-
+    # يسمح بتوليد صور الأغلفة مثل بقية الصور.
     translated = ai_ask(
         f"Convert this description into a clean, professional English image prompt (max 35 words, no extra text): {prompt}",
         mode="agent_fast",
@@ -589,7 +612,7 @@ def ai_generate_image(prompt: str) -> Optional[bytes]:
     en_prompt = prompt if "عذراً، جميع محركات" in translated else translated
 
     for acc_id, token in CF_ACCOUNTS:
-        cf_img_url = URLS.get("cf_image") or _build_url("api.", "cloudflare.com", f"/client/v4/accounts/{acc_id}/ai/run/@cf/black-forest-labs/flux-1-schnell")
+        cf_img_url = _build_url("api.", "cloudflare.com", f"/client/v4/accounts/{acc_id}/ai/run/@cf/black-forest-labs/flux-1-schnell")
         try:
             res = SESSION.post(
                 cf_img_url,
@@ -605,7 +628,7 @@ def ai_generate_image(prompt: str) -> Optional[bytes]:
                 else:
                     return res.content
         except Exception as exc:
-            print(f"CF Image Err: {exc}", flush=True)
+            print(f"تعذر توليد الصورة: {type(exc).__name__}", flush=True)
 
     return None
 
@@ -616,7 +639,8 @@ def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict
     match = re.search(r"\{.*\}", raw, re.DOTALL)
     cleaned = match.group(0) if match else raw.replace("```json", "").replace("```", "").strip()
     try:
-        return json.loads(cleaned)
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else {"raw_response": raw, "parse_error": True}
     except Exception:
         return {"raw_response": raw, "parse_error": True}
 
@@ -661,7 +685,7 @@ def check_providers_health() -> dict[str, bool]:
 
 def _ping_single_key(item: tuple[str, int, str]) -> str:
     provider, idx, k = item
-    masked = f"{k[:6]}...{k[-4:]}" if len(k) > 10 else "***"
+    masked = "***"
     gem_base = URLS.get("gemini") or _build_url("generativelanguage.", "googleapis.com", "/v1beta/models/")
     try:
         if provider == "openrouter":
@@ -675,7 +699,7 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
             return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "gemini":
-            r = SESSION.get(f"{gem_base}gemini-3.5-flash?key={k}", timeout=8)
+            r = SESSION.get(f"{gem_base}gemini-3.5-flash", headers={"x-goog-api-key": k}, timeout=8)
             return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"✨ Gemini #{idx} (`{masked}`): ❌ ({r.status_code})"
 
         if provider == "groq":
@@ -771,4 +795,4 @@ def inspect_api_keys_report() -> str:
 
         return "\n".join(lines)
     except Exception as exc:
-        return f"⚠️ حدث خطأ أثناء الفحص: {exc}"
+        return f"⚠️ حدث خطأ أثناء الفحص: {type(exc).__name__}"

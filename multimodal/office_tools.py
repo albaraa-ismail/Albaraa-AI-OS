@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 """مصنع المستندات والعروض والجداول ولوحات القيادة في المنظومة."""
 
+import ast
+import html
+import hashlib
+from pathlib import Path
 import base64
 import gc
 import json
@@ -20,7 +24,8 @@ from core.core_ai import SESSION, ai_ask, ai_ask_json, ai_generate_image, sb, se
 from core.event_bus import BUS
 from intelligence.memory_engine import get_albaraa_cv_dict, get_system_assets
 from multimodal.pro_capabilities import send_file
-from multimodal.quality_engine import build_unified_contract, get_arabic_font_prop
+from multimodal.quality_engine import (build_unified_contract, get_arabic_font_prop,
+    validate_section_content, validate_research_sections)
 
 MIME = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -88,7 +93,7 @@ def _clean_generated_text(text: str) -> str:
     """تنظيف النصوص المولدة من الرموز غير المدعومة والتداخلات البرمجية."""
     if not text:
         return ""
-    s = str(text)
+    s = html.unescape(str(text))
     for bad, good in _FILE_TYPO_FIXES.items():
         s = s.replace(bad, good)
     s = re.sub(r"<think>.*?</think>", "", s, flags=re.DOTALL | re.IGNORECASE)
@@ -104,7 +109,7 @@ def _is_academic_thesis(msg: str) -> bool:
 
 def _is_albaraa_thesis(msg: str) -> bool:
     low = (msg or "").lower()
-    return any(k in low for k in ALBARAA_TRIGGERS)
+    return any(k in low for k in ("albaraa-ai-os", "البراء بن إسماعيل ميان", "البراء ميان"))
 
 
 def _ar_text(text: Any, max_len: int = 0) -> str:
@@ -228,8 +233,8 @@ def _extract_and_fetch_logos(msg: str, max_logos: int = 2) -> list[str]:
     """جلب الشعارات المعتمدة بحسب نوع المستند بالترتيب الرسمي (المؤسسة ثم الأكاديمية)."""
     from multimodal.media_maker import fetch_dynamic_logo
     low = (msg or "").lower()
-    is_thesis = _is_academic_thesis(msg)
-    is_personal_cv = any(k in low for k in ("سيرة", "سيره", "الذاتية", "الذاتيه", "cv")) or _is_albaraa_thesis(msg)
+    is_thesis = _is_academic_thesis(msg) and _is_albaraa_thesis(msg)
+    is_personal_cv = _is_albaraa_thesis(msg)
     paths: list[str] = []
 
     if is_thesis or is_personal_cv:
@@ -246,7 +251,7 @@ def _extract_and_fetch_logos(msg: str, max_logos: int = 2) -> list[str]:
                 entities.append(o)
 
     res = ai_ask_json(
-        f"استخرج أسماء الجهات الرسمية أو الشركات المذكورة في النص (بدون تكرار):\n{msg[:600]}\nJSON فقط: {{\"entities\": []}}",
+        f"استخرج أسماء الجهات الرسمية أو الشركات المذكورة في النص (بدون تكرار):\n{msg}\nJSON فقط: {{\"entities\": []}}",
         mode="fast",
     )
     if isinstance(res, dict):
@@ -265,69 +270,79 @@ def _extract_and_fetch_logos(msg: str, max_logos: int = 2) -> list[str]:
 
 
 def _fetch_real_academic_refs(topic: str, limit: int = 18) -> tuple[str, str]:
-    """يجلب المراجع العلمية الحقيقية بصيغة APA 7th + ملخصاتها الكاملة لبناء الفصول العلمية دون اختلاق."""
-    refs_apa: list[str] = []
-    refs_abstracts: list[str] = []
-    seen_titles: set[str] = set()
-
-    sys_trans = get_system_prompt_with_constraints(
-        "Translate to 4-5 precise English academic search keywords only (no punctuation):",
-        is_academic=True,
-    )
-    en_topic = _clean_generated_text(
-        ai_ask(topic, sys_trans, mode="fast")
-    )
-    en_topic = re.sub(r"[^a-zA-Z0-9\s]", "", en_topic).strip() or "Multi-Agent Artificial Intelligence Orchestration"
-
+    """استرجاع بيانات المراجع من الوكيل الباحث المحدث دون اختلاق بيانات."""
+    from intelligence.research_agent import ResearchAgent
+    agent = ResearchAgent()
     try:
-        import arxiv
-
-        client = arxiv.Client()
-        search = arxiv.Search(query=en_topic, max_results=max(6, limit // 2), sort_by=arxiv.SortCriterion.Relevance)
-        for r in client.results(search):
-            if len(refs_apa) >= limit:
-                break
-            norm_t = (r.title or "").strip().lower()
-            if not norm_t or norm_t in seen_titles:
-                continue
-            seen_titles.add(norm_t)
-            authors = ", ".join([a.name for a in r.authors[:3]]) or "مؤلف غير محدد"
-            year = r.published.year if r.published else "دون تاريخ"
-            summary = _clean_generated_text((r.summary or "").replace("\n", " "))[:1400]
-            clean_title = _clean_generated_text((r.title or "").replace("\n", " "))
-            refs_apa.append(f"{authors} ({year}). {clean_title}. arXiv preprint arXiv:{r.get_short_id()}.")
-            refs_abstracts.append(f"• ({authors}, {year}) — {clean_title}: {summary}")
+        papers = agent._fetch_academic_papers(topic, limit_per_source=min(12, max(1, limit)))[:limit]
     except Exception:
-        pass
+        return "", ""
+    refs = [agent.format_academic_reference(p) for p in papers]
+    abstracts = [f"[{i}] {ref}\nملخص المصدر فقط: {p.get('abstract', '')}"
+                 for i, (p, ref) in enumerate(zip(papers, refs), 1) if p.get('abstract')]
+    return "\n".join(refs), "\n\n".join(abstracts)
 
-    if len(refs_apa) < limit:
+# ────────── 2.1 بوابة المحتوى ومعلومات المشروع المحلية ──────────
+
+def _validated_word_section(title: str, prompt: str, system: str, *, min_words: int = 30) -> str:
+    """محاولتان كحد أقصى للمحتوى الناقص؛ لا نعيد طلباً رُفض صراحة."""
+    from core.core_ai import artifact_failure_reason
+    for attempt in range(2):
+        body = ai_ask(prompt, system + ("\nأعد كتابة القسم كاملاً دون نصوص مؤقتة." if attempt else ""),
+                      mode="office", max_tokens=8192, use_cache=False)
+        if artifact_failure_reason(body):
+            break
+        if not validate_section_content(title, body, min_words=min_words)["checks"]["no_failure_messages"]:
+            break
+        clean = _sanitize_thesis_text(body, title)
+        if validate_section_content(title, clean, min_words=min_words)["passed"]:
+            return clean
+    return ""
+
+
+def _word_gate(cid: str, sections: list, required_titles: tuple = (), *, cv_text: str = "") -> bool:
+    report = validate_research_sections(sections, required_titles=required_titles,
+        min_words=5, require_cv=bool(cv_text), cv_text=cv_text)
+    if not report["passed"]:
+        send_msg(cid, "تعذر إكمال المستند؛ لم يتم إرساله. أسباب الفحص:\n" + "\n".join(report["issues"][:8]))
+    return report["passed"]
+
+
+def _academic_cv_body() -> str:
+    # بيانات أكاديمية محلية فقط؛ لا نرسلها إلى مزود التوليد ولا ندرج الهاتف والبريد.
+    cv = get_albaraa_cv_dict()
+    lines = [str(cv.get("name", "")), "المؤهل والتخصص: " + str(cv.get("education", "")),
+             str(cv.get("summary", "")), "المهارات التقنية:"]
+    lines.extend(f"• {k}: {v}" for k, v in (cv.get("technical_skills") or {}).items())
+    return "\n".join(lines) if cv.get("education") and cv.get("technical_skills") else ""
+
+
+def _repo_inventory() -> list[tuple[str, str]]:
+    # قراءة أسماء الوحدات وواجهاتها من الشجرة الفعلية، دون تشغيلها أو قراءة أسرار البيئة.
+    root = Path(__file__).resolve().parents[1]
+    paths = [root / "main.py", root / "whatsapp_server.py", root / "presentation_agent.py"]
+    for folder in ("core", "security", "multimodal", "intelligence", "channels", "telemetry"):
+        paths.extend(sorted((root / folder).glob("*.py")))
+    rows = []
+    for path in paths:
+        if not path.is_file() or path.name == "__init__.py":
+            continue
         try:
-            from semanticscholar import SemanticScholar
+            tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+            names = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and not n.name.startswith("_")]
+            description = "، ".join(names[:6]) or "وحدة تشغيل أو تعريفات داخلية"
+        except (OSError, SyntaxError, UnicodeError):
+            description = "تعذر تحليل الواجهات محلياً"
+        rows.append((path.relative_to(root).as_posix(), description))
+    return rows
 
-            sch = SemanticScholar(timeout=10)
-            results = sch.search_paper(en_topic, limit=(limit - len(refs_apa)) + 4)
-            for item in results:
-                raw_t = getattr(item, "title", None)
-                raw_y = getattr(item, "year", None)
-                if not raw_t or not raw_y:
-                    continue
-                norm_t = raw_t.strip().lower()
-                if norm_t in seen_titles:
-                    continue
-                seen_titles.add(norm_t)
-                auths = ", ".join([a.name for a in (item.authors or [])[:3] if getattr(a, "name", None)]) or "مؤلف غير محدد"
-                venue = getattr(item, "venue", None) or "جهة نشر غير محددة"
-                year = int(raw_y)
-                abstract = _clean_generated_text((getattr(item, "abstract", None) or "").replace("\n", " "))[:1400]
-                clean_raw_t = _clean_generated_text(raw_t)
-                refs_apa.append(f"{auths} ({year}). {clean_raw_t}. {venue}.")
-                if abstract:
-                    refs_abstracts.append(f"• ({auths}, {year}) — {clean_raw_t}: {abstract}")
-                if len(refs_apa) >= limit:
-                    break
-        except Exception:
-            pass
-    return "\n".join(refs_apa[:limit]), "\n\n".join(refs_abstracts[:limit])
+
+def _inventory_table(rows: list[tuple[str, str]]) -> str:
+    return "\n".join(["جرد ثابت من شجرة الكود وقت التوليد؛ وجود الملف لا يثبت تشغيله أو نجاح اختباراته.",
+        "| م | المسار | أمثلة على الواجهات البرمجية | حالة التحقق |", "|---|---|---|---|",
+        *[f"| {i} | {path} | {desc} | جرد ساكن؛ التشغيل يحتاج اختباراً |" for i, (path, desc) in enumerate(rows, 1)]])
+
+
 def _fetch_visual(query: str, out_path: str) -> str:
     """يجلب المخطط المعماري النظيف باللغة العربية أولاً، مع توليد صورة توضيحية احتياطية عند الحاجة."""
     try:
@@ -506,6 +521,17 @@ def _build_word_doc(
     from docx.oxml.ns import nsdecls, qn
     from docx.shared import Inches, Mm, Pt, RGBColor
 
+    # منع تكرار الشعار نفسه عند اختلاف اسم الملف فقط.
+    unique_logos, hashes = [], set()
+    for logo in logos or []:
+        try:
+            digest = hashlib.sha256(Path(logo).read_bytes()).digest()
+        except OSError:
+            continue
+        if digest not in hashes:
+            unique_logos.append(logo)
+            hashes.add(digest)
+    logos = unique_logos
     doc = Document()
     doc.core_properties.author = ""
     doc.core_properties.last_modified_by = ""
@@ -606,7 +632,7 @@ def _build_word_doc(
         _add(doc, cv_data.get("name", "البراء بن إسماعيل ميان"), 17, True, (217, 119, 6), sb_pt=2, sa_pt=2, align=WD_ALIGN_PARAGRAPH.CENTER)
         _add(
             doc,
-            f"{cv_data.get('location', 'الرياض، المملكة العربية السعودية')} | هاتف: {cv_data.get('phone', '0574575336')} | البريد: {cv_data.get('email', 'albaraamayyan2@gmail.com')}",
+            f"{cv_data.get('location', 'الرياض، المملكة العربية السعودية')} | هاتف: {cv_data.get('phone', '')} | البريد: {cv_data.get('email', '')}",
             12,
             False,
             (71, 85, 105),
@@ -1056,12 +1082,20 @@ def _build_word_doc(
     if not has_cv_section and meta.get("include_private_cv") is True:
         _append_albaraa_cv_page()
 
-    fname = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_") or "Document"
+    fname = (re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "_")[:70] or "Document")
     path = f"/tmp/{fname}_{uuid.uuid4().hex[:6]}.docx"
     doc.save(path)
     try:
         # إعادة فتح الملف للتحقق من سلامة البنية قبل الإرسال.
-        Document(path)
+        reopened = Document(path)
+        if is_thesis:
+            # فحص النص الفعلي بعد الحفظ، بما في ذلك خلايا الجداول.
+            paragraphs = [p.text for p in reopened.paragraphs]
+            paragraphs.extend(c.text for t in reopened.tables for r in t.rows for c in r.cells)
+            check = validate_section_content("المستند النهائي", "\n".join(paragraphs), min_words=30)
+            if not check["passed"]:
+                send_msg(cid, "لم يجتز ملف Word النهائي فحص المحتوى؛ لم يتم إرساله.")
+                return
         if is_thesis:
             caption += "\nمسودة للمراجعة: حدّث حقول الفهرس في Word وتحقق من عدد الصفحات والمراجع والنتائج قبل الاعتماد."
         if not send_file(cid, path, f"{fname}.docx", MIME["docx"], caption):
@@ -1155,7 +1189,7 @@ def make_word(cid: str, msg: str) -> None:
             ai_ask_json(
                 f"النص: {msg}\n"
                 "استخرج بيانات الغلاف من النص بدقة تامة إن وُجدت (العنوان، اسم المتدرب، التخصص، الجهة التدريبية، الترويسة الرسمية، تاريخ التسليم). "
-                "إذا لم يُذكر عنوان فاقترح عنواناً أكاديمياً دقيقاً يربط الذكاء الاصطناعي ببناء المنظومات متعددة الوكلاء.\n"
+                "إذا لم يُذكر عنوان فاقترح عنواناً أكاديمياً دقيقاً يطابق موضوع الطلب دون افتراض مشروع بعينه.\n"
                 'أرجع JSON فقط: {"title": "عنوان البحث", "header_org": "الترويسة الرسمية إن وجدت", "author_name": "اسم المعد", "department": "التخصص", "institution": "الجهة التدريبية", "due_date": "التاريخ المعتمد إن وجد"}',
                 "منسق دراسات وأبحاث أكاديمية.",
                 mode="fast",
@@ -1184,7 +1218,7 @@ def make_word(cid: str, msg: str) -> None:
         }
         # شرط عدم قص الخطة: عدم تفعيل وضع الـ 4 أقسام المختصر عند ورود كلمة "فقط" ما لم يُطلب ملخص فقط أو فصل واحد فقط صراحة
         is_partial_custom = any(
-            k in low_msg for k in ("ملخص فقط", "فصل واحد فقط", "قسم واحد فقط", "ملخص الدراسة العلمية")
+            k in low_msg for k in ("ملخص فقط", "ملخص الدراسة العلمية فقط")
         ) and not any(
             k in low_msg for k in ("40 صفحة", "بحث شامل", "بحث متكامل", "كامل الفصول")
         )
@@ -1234,7 +1268,7 @@ def make_word(cid: str, msg: str) -> None:
                 "ملخص البحث",
                 True,
                 (
-                    "اكتب ملخصاً علمياً شاملاً ومكثفاً بأسلوب بشري سلس يوضح أن المتدرب قام بتصميم وبناء منظومة Albaraa-AI-OS متعددة الوكلاء كمشروع تخرج وتدريب تعاوني متكامل وقابل للتوسع كمنصة خدمات تقنية، مبيناً خلفية الدراسة، مشكلتها، أهدافها، منهجيتها التجريبية، وأبرز نتائجها الرقمية المعتمدة دون سرد قائمة الملفات الـ 28 هنا."
+                    "اكتب ملخصاً علمياً شاملاً ومكثفاً بأسلوب بشري سلس يوضح أن المتدرب قام بتصميم وبناء منظومة Albaraa-AI-OS متعددة الوكلاء كمشروع تخرج وتدريب تعاوني متكامل وقابل للتوسع كمنصة خدمات تقنية، مبيناً خلفية الدراسة، مشكلتها، أهدافها، منهجيتها التجريبية، ومؤشراتها التاريخية غير المتحقق منها مستقلاً دون سرد قائمة الملفات البرمجية هنا."
                     if is_albaraa
                     else f"اكتب ملخصاً علمياً شاملاً ومكثفاً حول موضوع ({title})، مبيناً خلفية الدراسة، مشكلتها، أهدافها، منهجيتها العلمية، وأبرز نتائجها وتوصياتها."
                 ),
@@ -1262,7 +1296,7 @@ def make_word(cid: str, msg: str) -> None:
                 "رابعاً: أهداف البحث وحدوده ومصطلحاته",
                 False,
                 (
-                    "حدد الأهداف التفصيلية للبحث (6 أهداف إجرائية)، والحدود الموضوعية والمكانية (أكاديمية التعلّم بالرياض) والزمانية (الفصل التدريبي 1448هـ)، والتعريفات الإجرائية للمصطلحات التقنية الأساسية (الذكاء الاصطناعي متعدد الوكلاء، التوجيه بالتعلم المعزز، الذاكرة الدلالية الهجينة، نظام حماية البيانات الشخصية PDPL، وسياسة تدوير المفاتيح) بأسلوب مفاهيمي واضح دون سرد قائمة الملفات الـ 28."
+                    "حدد الأهداف التفصيلية للبحث (6 أهداف إجرائية)، والحدود الموضوعية والمكانية (أكاديمية التعلّم بالرياض) والزمانية (الفصل التدريبي 1448هـ)، والتعريفات الإجرائية للمصطلحات التقنية الأساسية (الذكاء الاصطناعي متعدد الوكلاء، التوجيه بالتعلم المعزز، الذاكرة الدلالية الهجينة، نظام حماية البيانات الشخصية PDPL، وسياسة تدوير المفاتيح) بأسلوب مفاهيمي واضح دون سرد قائمة الملفات البرمجية."
                     if is_albaraa
                 else f"حدد الأهداف التفصيلية للبحث (6 أهداف إجرائية)، والحدود الموضوعية والمكانية والزمانية، والتعريفات الإجرائية للمصطلحات الأساسية لموضوع ({title}) بإسهاب أكاديمي وتفصيل شامل."
                 ),
@@ -1290,7 +1324,7 @@ def make_word(cid: str, msg: str) -> None:
             (
                 "2- دراسة عينة على مشكلة البحث — المبحث الأول: منهجية الدراسة وتصميم العينة التجريبية",
                 True,
-                "وضح المنهج التجريبي التطبيقي المتبع، وصف بيئة التشغيل السحابية (Render + Supabase)، وتصميم عينة الاختبار المكونة من مهام بحثية ومكتبية وبرمجية متنوعة لقياس أداء المنظومة مقارنة بالعمل اليدوي التقليدي بتحليل معمق وأسلوب بشري سلس دون تكرار سرد قائمة الملفات الـ 28.",
+                "وضح المنهج التجريبي التطبيقي المتبع، وصف بيئة التشغيل السحابية (Render + Supabase)، وتصميم عينة الاختبار المكونة من مهام بحثية ومكتبية وبرمجية متنوعة لقياس أداء المنظومة مقارنة بالعمل اليدوي التقليدي بتحليل معمق وأسلوب بشري سلس دون تكرار سرد قائمة الملفات البرمجية.",
             ),
         ])
 
@@ -1303,7 +1337,7 @@ def make_word(cid: str, msg: str) -> None:
             (
                 "الفصل الثالث: النتائج والتوصيات — أولاً: مقارنة بين الدراسة النظرية والجوانب العملية",
                 True,
-                "اعقد مقارنة علمية معمقة بأسلوب بشري سلس بين الفرضيات والأطر النظرية الواردة في الفصل الثاني وبين النتائج المخبرية والتطبيقية المرصودة فعلياً في تشغيل المنظومة دون تكرار سرد قائمة الملفات.",
+                "اعقد مقارنة علمية معمقة بأسلوب بشري سلس بين الفرضيات والأطر النظرية الواردة في الفصل الثاني وبين الأدلة المتاحة والمؤشرات التاريخية مع بيان ما لم يقس فعلياً دون تكرار سرد قائمة الملفات.",
             ),
             (
                 "ثانياً: مناقشة النتائج وخاتمة البحث",
@@ -1323,7 +1357,7 @@ def make_word(cid: str, msg: str) -> None:
             (
                 "خامساً: الملاحق — الملحق (1): بطاقة التقييم الفني ومقياس ليكرت",
                 True,
-                "صمم بطاقة تقييم تقني وعلمي متكاملة مكونة من 15 معياراً مقسمة على 3 محاور (كفاءة الأتمتة، جودة المخرجات وموثوقيتها، والأمان وسهولة الاستخدام) بمقياس ليكرت الخماسي في جداول منظمة.",
+                "صمم بطاقة تقييم تقني وعلمي متكاملة مكونة من 15 معياراً مقسمة على 3 محاور (كفاءة الأتمتة، جودة المخرجات وموثوقيتها، والأمان وسهولة الاستخدام) بمقياس ليكرت الخماسي في جداول منظمة، كأداة مقترحة دون درجات أو استجابات مختلقة.",
             ),
             (
                 "الملحق (2): دليل التشغيل والمواصفات الفنية لوحدات المنظومة",
@@ -1343,7 +1377,8 @@ def make_word(cid: str, msg: str) -> None:
                 ("قائمة المراجع", True, "المراجع المسترجعة فقط."),
                 ("الملاحق", True, "أدوات الدراسة المقترحة مع بيان أنها غير منفذة إن لم تتوفر بيانات."),
             ]
-        plan = full_plan[:4] if is_partial_custom else full_plan
+        # لا نقتطع أول أربعة أقسام من بحث كامل بسبب عبارة عابرة.
+        plan = full_plan if not is_partial_custom else [(t, p, i) for t, p, i in full_plan if t == "ملخص البحث"]
 
         try:
             contract = (build_unified_contract() or contract) if is_albaraa else {}
@@ -1365,38 +1400,51 @@ def make_word(cid: str, msg: str) -> None:
                 if isinstance(m, dict)
             ]
         )
-        repo_context = (
-            "\nالبنية المعمارية الحقيقية للمنظومة في GitHub (للاستخدام الحصري في المبحث الثاني والملحق 2 فقط — يُمنع ذكر أي ملف غير موجود مثل web_server.py أو docker-compose.yml أو config.py بدون مسار core/):\n"
-            "- ملفات الجذر والتشغيل الرئيسية (2 ملفات): نقطة التشغيل (main.py)، بوابة القنوات الموحدة للويب وواتساب (whatsapp_server.py)، وملف الاعتماديات/التشغيل (requirements.txt / Dockerfile).\n"
-            "- النواة والتنسيق (core/ — 6 ملفات): إعدادات النظام والثوابت (core/config.py)، ناقل الأحداث المركزي (core/event_bus.py)، محرك التنسيق وإدارة المهام (core/orchestrator.py)، بوابة النماذج السحابية وتدوير المفاتيح (core/core_ai.py)، محرك التعافي والتخزين المؤقت الذكي (core/failover_cache.py)، والمجدول الذاتي للمهام الدورية (core/auto_scheduler.py).\n"
-            "- الأمن السيبراني والحوكمة (security/ — 4 ملفات): بوابة الهوية وعزل البيانات (security/iam_gateway.py)، درع الحماية السيبراني ومنع الحقن النصي (security/safe_guard.py)، قبو الأسرار وإخفاء البيانات الشخصية (security/vault_masking.py)، وسجل التدقيق الجنائي غير القابل للتعديل (security/audit_ledger.py).\n"
-            "- المعالجة متعددة الوسائط واللغات (multimodal/ — 7 ملفات): معالجة اللهجة السعودية وتحسين الأسلوب (multimodal/arabic_nlp.py)، فهم وتفريغ البصمات الصوتية (multimodal/media_reader.py)، محرك توليد الصوت السعودي البشري (multimodal/media_maker.py)، قراءة وتحليل الصور والوثائق (multimodal/media_vision.py)، مصنع المستندات والرسوم البيانية (multimodal/office_tools.py)، القدرات التنفيذية المتقدمة (multimodal/pro_capabilities.py)، ومحرك الجودة والعقد الموحد (multimodal/quality_engine.py).\n"
-            "- الذكاء الاصطناعي والذاكرة (intelligence/ — 6 ملفات): مصنف النوايا وكشف الشذوذ (intelligence/ml_intent_anomaly.py)، مسرّع التوجيه بالتعلم المعزز (intelligence/rl_router.py)، الذاكرة الدلالية والبحث الهجين (intelligence/memory_engine.py)، الوكيل الباحث ومدقق المراجع (intelligence/research_agent.py)، الوكيل المبرمج (intelligence/builder_agent.py)، ووكيل مراجعة الجودة والتعلم المستمر (intelligence/learning_agent.py).\n"
-            "- القنوات وجسر الروبوتية (channels/ — ملف واحد): بروتوكول الربط الشامل وجسر التحكم بالروبوتات (channels/robotics_bridge.py).\n"
-            "- الرصد والتقييم والمقارنات المعيارية (telemetry/ — 3 ملفات): نظام الرصد اللحظي (telemetry/realtime_monitor.py)، مقياس تطور المستفيدين والتعلم من التقييم (telemetry/evolution_engine.py)، ومختبر التجارب والمقارنات المعيارية (telemetry/benchmark_lab.py).\n"
-            "- المجموع الكلي: 28 ملفاً برمجياً متكاملاً (يُمنع ذكر رقم 26 تماماً؛ الالتزام برقم 28 ملفاً فقط).\n"
-        ) if is_albaraa else ""
+        inventory = _repo_inventory() if is_albaraa else []
+        repo_context = "\nجرد الوحدات الفعلي (يشمل ملف العرض الجذري إن وجد، دون عد ملفات __init__):\n" + "\n".join(f"- {p}: {d}" for p, d in inventory) if is_albaraa else ""
+        cv_text = _academic_cv_body() if is_albaraa and not is_partial_custom else ""
+        if is_albaraa and not is_partial_custom and not cv_text:
+            send_msg(cid, "تعذر استرجاع البيانات الأكاديمية للسيرة؛ لم يتم إرسال البحث.")
+            return
+        plan = [("الإهداء" if is_albaraa and t == "الإهداء والسيرة الذاتية" else t, page,
+                 "اكتب إهداءً أكاديمياً موجزاً فقط." if is_albaraa and t == "الإهداء والسيرة الذاتية" else ins)
+                for t, page, ins in plan]
+        if is_albaraa and not is_partial_custom:
+            plan.insert(1, ("السيرة الذاتية للمتدرب", True, "بيانات محلية"))
+        plan = [(t, page, ("اشرح الطبقات والواجهات من الجرد المرفق فقط، وميّز التصميم من الاختبار الفعلي. اربط المقررات الدراسية الفعلية بالوحدات وفق البيانات التالية دون اختلاق: " + profile_facts if "الهندسة المعمارية" in t else ins)) for t, page, ins in plan]
 
         sections = []
         covered_outline: list[str] = []
         seen_sentences: set[str] = set()
         for idx, (sec_title, new_page, instruction) in enumerate(plan, 1):
+            if sec_title == "السيرة الذاتية للمتدرب":
+                sections.append((sec_title, cv_text, new_page))
+                continue
+            if is_albaraa and "الملحق (2)" in sec_title:
+                if not inventory:
+                    send_msg(cid, "تعذر جرد ملفات المشروع؛ لم يتم إرسال البحث.")
+                    return
+                sections.append((sec_title, _inventory_table(inventory), new_page))
+                continue
             if not instruction:
                 sections.append((sec_title, "", new_page))
                 continue
             if "قائمة المراجع" in sec_title:
-                sections.append((sec_title, real_refs or "لم تتوفر مراجع مسترجعة؛ يلزم استكمال التوثيق قبل الاعتماد.", new_page))
+                if not real_refs:
+                    send_msg(cid, "لم تتوفر مراجع مسترجعة؛ لم يتم إرسال البحث. أعد المحاولة لاحقاً أو زود النظام بالمراجع.")
+                    return
+                sections.append((sec_title, real_refs, new_page))
                 continue
             prev_summary = "\n".join(covered_outline[-8:]) if covered_outline else "لا يوجد (هذا بداية البحث)."
             allow_repo_list = any(k in sec_title for k in ("المبحث الثاني: الهندسة المعمارية", "الملحق (2)"))
             section_repo_block = (
                 repo_context
                 if allow_repo_list
-                else "\nتنبيه أسلوبي مهم: اشرح الأفكار والنتائج بأسلوب أكاديمي بشري سلس ومقنع، ويُمنع منعاً باتاً سرد قائمة الملفات البرمجية الـ 28 أو أسماء ملفات .py في هذا القسم لأنها مشروحة في موضعها المخصص.\n"
+                else "\nتنبيه أسلوبي مهم: اشرح الأفكار والنتائج بأسلوب أكاديمي بشري سلس ومقنع، ويُمنع منعاً باتاً سرد قائمة الملفات البرمجية أو أسماء ملفات .py في هذا القسم لأنها مشروحة في موضعها المخصص.\n"
             )
             metrics_block = (
                 f"{contract_prompt_block}\n"
-                f"ملخص المؤشرات المعتمدة:\n{metrics_summary}\n"
+                f"ملخص المؤشرات التاريخية غير المتحقق منها مستقلاً:\n{metrics_summary}\n"
                 if idx >= 4
                 else "تنبيه صارم: يُمنع منعاً باتاً ذكر أي نسب مئوية أو أرقام مؤشرات أداء أو التحدث بلسان اللجنة في هذا القسم.\n"
             )
@@ -1408,7 +1456,7 @@ def make_word(cid: str, msg: str) -> None:
                 "لا تخترع بيانات أو نتائج أو مراجع؛ وضح حدود الأدلة المتاحة. مؤشرات المشروع من البحث السابق وليست قياساً حياً.\n"
                 f"{metrics_block}"
                 f"{section_repo_block}\n"
-                "قواعد صارمة لمنع التكرار وضمان الجودة وتجاوز 45 صفحة:\n"
+                "قواعد لمنع التكرار وضمان الجودة دون حشو:\n"
                 "1. اكتب محتوى أصيلاً وموسعاً وجديداً كلياً يخص هذا القسم فقط؛ يُمنع منعاً باتاً إعادة كتابة المقدمات أو تعريف المنظومة من الصفر إذا سبق شرحه.\n"
                 "2. قسّم القسم إلى عناوين فرعية مرقمة وفقرات أكاديمية بشرية رصينة ومفصلة (طول الفقرة 5-7 أسطر) مع شواهد تحليلية دقيقة، ولا تكتب عنوان القسم الرئيسي مرة أخرى في أول سطر.\n"
                 "3. استخدم صفة 'المتدرب' عند الإشارة إلى معد البحث، ويُمنع تكرار اسم المتدرب الكامل داخل متن الفصول (يُذكر في الغلاف والإهداء والسيرة الذاتية فقط).\n"
@@ -1416,29 +1464,13 @@ def make_word(cid: str, msg: str) -> None:
                 "5. يُمنع اختصار أي جدول بوضع نقاط (...)؛ اكتب جميع الصفوف كاملة، واكتب محتوى كل خلية في سطر واحد متصل دون ضغط Enter داخل الخلية.\n"
                 f"6. ما تمت تغطيته في الأقسام السابقة (تجنب تكراره):\n{prev_summary}"
             )
-            sys_p = get_system_prompt_with_constraints(base_sys_p, is_academic=True)
-            body = ai_ask(
-                f"عنوان البحث: {title}\nسياق الطلب: {msg[:600]}\nاكتب محتوى القسم التالي بعمق أكاديمي بشري كامل وموسع: {sec_title}",
-                sys_p,
-                mode="office",
-                max_tokens=8192,
-                use_cache=False,
-            )
-            # التحقق من عدم انقطاع الجملة الأخيرة وإكمالها تلقائياً عند الحاجة
-            stripped_b = (body or "").rstrip()
-            if stripped_b and stripped_b[-1] not in (".", "!", "؟", ":", "|", "»", ")"):
-                tail_ctx = stripped_b[-350:]
-                cont = ai_ask(
-                    f"أكمل الجملة والفقرة الأخيرة المبتورة التالية فقط في سطرين أو ثلاثة سطور لتكتمل الفكرة بسلاسة دون إعادة ما سبق:\n...{tail_ctx}",
-                    "أنت مدقق لغوي أكاديمي. أكمل النص المبتور مباشرة:",
-                    mode="arabic",
-                    max_tokens=400,
-                    use_cache=False,
-                )
-                if cont and "⚠" not in cont:
-                    body = f"{stripped_b} {cont.strip()}"
-
-            body = _sanitize_thesis_text(body, sec_title)
+            sys_p = get_system_prompt_with_constraints(base_sys_p, is_academic=True, project_research=is_albaraa)
+            body = _validated_word_section(sec_title,
+                f"عنوان البحث: {title}\nسياق الطلب كاملاً: {msg}\nالقسم: {sec_title}", sys_p,
+                min_words=30 if idx <= 4 else 120)
+            if not body:
+                send_msg(cid, f"لم يجتز القسم ({sec_title}) فحص المحتوى؛ لم يتم إرسال البحث.")
+                return
             cleaned_lines: list[str] = []
             for raw_l in body.split("\n"):
                 norm_l = re.sub(r"\s+", " ", raw_l).strip()
@@ -1450,13 +1482,18 @@ def make_word(cid: str, msg: str) -> None:
                 cleaned_lines.append(raw_l)
             clean_body = "\n".join(cleaned_lines)
 
+            if not validate_section_content(sec_title, clean_body, min_words=30 if idx <= 4 else 120)["passed"]:
+                send_msg(cid, f"القسم ({sec_title}) ناقص بعد إزالة التكرار؛ لم يتم إرسال البحث.")
+                return
             sections.append((sec_title, clean_body, new_page))
             first_line = next((l.strip() for l in clean_body.split("\n") if len(l.strip()) not in range(21)), "")
             covered_outline.append(f"- {sec_title}: {first_line[:110]}")
 
+        if not _word_gate(cid, sections, tuple(t for t, _, _ in plan), cv_text=cv_text):
+            return
         chart_d = (
             {
-                "title": "مؤشرات الأداء ونسبة التحسن (%)",
+                "title": "مؤشرات تاريخية غير متحقق منها مستقلاً (%)",
                 "labels": [str(m.get("label", ""))[:22] for m in metrics_list if isinstance(m, dict)],
                 "values": [
                     float(re.sub(r"[^\d.]", "", str(m.get("improvement_pct", 0))) or 0)
@@ -1544,8 +1581,8 @@ def make_word(cid: str, msg: str) -> None:
             f"{int_str}\n\n"
             "# بيانات التواصل\n"
             f"- الموقع: {cv_data.get('location', 'الرياض، المملكة العربية السعودية')}\n"
-            f"- الجوال: {cv_data.get('phone', '0574575336')}\n"
-            f"- البريد الإلكتروني: {cv_data.get('email', 'albaraamayyan2@gmail.com')}\n"
+            f"- الجوال: {cv_data.get('phone', '')}\n"
+            f"- البريد الإلكتروني: {cv_data.get('email', '')}\n"
             f"- حساب البرمجة: {gh_full}\n"
             f"- الحساب المهني: {li_full}\n"
         )
@@ -1582,7 +1619,7 @@ def make_word(cid: str, msg: str) -> None:
             is_academic=False,
         )
         out = ai_ask(
-            f"الموضوع: {title}\nالتفاصيل: {msg[:600]}",
+            f"الموضوع: {title}\nالتفاصيل: {msg}",
             sys_heads,
             mode="office",
         )
@@ -1613,7 +1650,7 @@ def make_word(cid: str, msg: str) -> None:
                 f"مرجع الأرقام الموحد:\n{exec_metrics_txt}\n"
                 f"ما تمت كتابته سابقاً (يُمنع تكراره):\n{prev_ctx}"
             )
-            sys_p = get_system_prompt_with_constraints(base_exec_sys, is_academic=True)
+            sys_p = get_system_prompt_with_constraints(base_exec_sys, is_academic=True, project_research=is_albaraa)
         else:
             base_comm_sys = (
                 f"أنت مستشار تقني وتنفيذي أول في منظومة Albaraa-AI-OS للخدمات التقنية. "
@@ -1626,28 +1663,10 @@ def make_word(cid: str, msg: str) -> None:
                 f"ما تمت كتابته سابقاً (يُمنع تكراره):\n{prev_ctx}"
             )
             sys_p = get_system_prompt_with_constraints(base_comm_sys, is_academic=False)
-        body = ai_ask(
-            f"العنوان: {title}\nالمحور المطلوب: {h}\nالتفاصيل: {msg[:800]}",
-            sys_p,
-            mode="office",
-            max_tokens=8192,
-            use_cache=False,
-        )
-
-        # التحقق من اكتمال الجملة الأخيرة في القسم
-        stripped_b = (body or "").rstrip()
-        if stripped_b and stripped_b[-1] not in (".", "!", "؟", ":", "|", "»", ")"):
-            cont = ai_ask(
-                f"أكمل الجملة الأخيرة المبتورة التالية في سطرين فقط لتكتمل الفكرة بسلاسة دون إعادة ما سبق:\n...{stripped_b[-300:]}",
-                "أنت مدقق لغوي محترف. أكمل النص المبتور مباشرة:",
-                mode="arabic",
-                max_tokens=300,
-                use_cache=False,
-            )
-            if cont and "⚠" not in cont:
-                body = f"{stripped_b} {cont.strip()}"
-
-        body = _sanitize_thesis_text(body, h)
+        body = _validated_word_section(h, f"العنوان: {title}\nالمحور المطلوب: {h}\nالتفاصيل: {msg}", sys_p)
+        if not body:
+            send_msg(cid, f"لم يجتز المحور ({h}) فحص المحتوى؛ لم يتم إرسال المستند.")
+            return
         clean_lines: list[str] = []
         for raw_l in body.split("\n"):
             norm_l = re.sub(r"\s+", " ", raw_l).strip()
@@ -1659,10 +1678,15 @@ def make_word(cid: str, msg: str) -> None:
             clean_lines.append(raw_l)
 
         final_sec_body = "\n".join(clean_lines)
+        if not validate_section_content(h, final_sec_body, min_words=30)["passed"]:
+            send_msg(cid, f"المحور ({h}) ناقص بعد إزالة التكرار؛ لم يتم إرسال المستند.")
+            return
         sections.append((h, final_sec_body, idx > 1))
         first_line = next((l.strip() for l in final_sec_body.split("\n") if len(l.strip()) > 20), "")
         covered_exec.append(f"- {h}: {first_line[:110]}")
 
+    if not _word_gate(cid, sections, tuple(heads)):
+        return
     chart_d = (
         {
             "title": "مؤشرات الكفاءة ونسبة التحسن المتوقعة (%)",
@@ -1700,7 +1724,7 @@ def make_word(cid: str, msg: str) -> None:
     _build_word_doc(
         cid,
         title,
-        "دراسة علمية محكمة" if is_ac else "تقرير استشاري وتنفيذي متكامل",
+        "مسودة دراسة علمية للمراجعة" if is_ac else "تقرير استشاري وتنفيذي متكامل",
         sections,
         _detect_font(msg),
         f"📄 تم إصدار الوثيقة الموثقة المدعومة بالشعارات الرسمية والرسوم البيانية: *{title}*",
@@ -2105,7 +2129,7 @@ def make_pptx(cid: str, msg: str) -> None:
 
     prompt = (
         f"أنشئ محتوى عرض تقديمي احترافي ومفصل حول: {title}\n"
-        f"تفاصيل الطلب: {msg[:600]}\n"
+        f"تفاصيل الطلب: {msg}\n"
         f"{domain_guidance}\n"
         f"{ppt_contract_block}\n"
         f"مرجع الأرقام الموحد (التزم به حرفياً):\n{metrics_ref}\n\n"
@@ -2396,7 +2420,7 @@ def make_powerbi_kit(cid: str, msg: str) -> None:
         is_academic=False,
     )
     content = ai_ask(
-        f"الموضوع: {title}\nالتفاصيل: {msg[:800]}",
+        f"الموضوع: {title}\nالتفاصيل: {msg}",
         sys_pbi_kit,
         mode="office",
         max_tokens=4096,

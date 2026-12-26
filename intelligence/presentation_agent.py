@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from collections import Counter
 from io import BytesIO
 import json
@@ -339,6 +340,7 @@ def certify_and_patch_docx(
     if (structural and structural["structural_checks_passed"] and human_reviewed is True
             and pdpl_compliant is True and key_rotation_active is True
             and isinstance(validation.get("quality_score"), (int, float))
+            and validation.get("passed") is True
             and not validation.get("quality_engine_warning")):
         try:
             from security.audit_ledger import AUDIT_LEDGER
@@ -788,14 +790,27 @@ def _logo_bytes() -> list[bytes]:
     """الشعاران الأصليان من مستند البحث، دون ترميز داخل الكود."""
     from PIL import Image
     result = []
-    for name in ("logo_1.png", "logo_2.png"):
-        path = ASSET_DIR / name
+    # ١. الأصول المحلية: المسار القديم ثم مجلد الشعارات الموجود في المستودع.
+    candidates = [ASSET_DIR / name for name in ("logo_1.png", "logo_2.png")]
+    candidates += sorted((ASSET_DIR.parent / "logos").glob("*"))
+    seen = set()
+    for path in candidates:
         if not path.is_file():
-            raise FileNotFoundError(f"أصل العرض مفقود: {path}")
-        data = path.read_bytes()
-        with Image.open(BytesIO(data)) as image:
-            image.verify()
-        result.append(data)
+            continue
+        try:
+            data = path.read_bytes()
+            with Image.open(BytesIO(data)) as image:
+                image.verify()
+            digest = hashlib.sha256(data).digest()
+            if digest not in seen:
+                seen.add(digest)
+                result.append(data)
+        except (OSError, ValueError):
+            continue
+        if len(result) == 2:
+            break
+    if not result:
+        LOG.warning("لا توجد شعارات محلية صالحة؛ سيظهر الغلاف دون شعار.")
     return result
 
 
@@ -879,6 +894,7 @@ def build_cinematic_3d_defense_deck(
         d.text(s,facts["supervising_authority"]+"\nالإدارة العامة للتدريب الأهلي بالرياض",5.66,6.23,7.01,.60,size=13.5,color=LIGHT)
         d.text(s,"تاريخ التسليم: "+facts["submission_date_hijri"],5.66,6.94,7.01,.32,size=14,color=GOLD)
         d.text(s,"تصوّر توضيحي للمنظومة",.58,6.83,4.02,.31,size=12,color=LIGHT,align="center")
+        d.text(s,"قالب تاريخي — ليس عرض البحث النهائي",.55,.05,4.1,.25,size=12,color=GOLD,align="center")
         d.finish(s,35,"السلام عليكم ورحمة الله وبركاته. معكم البراء بن إسماعيل ميان. خلال تدريبي التعاوني اشتغلت على فكرة نظام يساعد في إنجاز المهام البحثية والمكتبية عن طريق فريق من الوكلاء المتخصصين. بعرض لكم المشكلة والفكرة وطريقة العمل والنتائج خلال 12 دقيقة، وبعدها تجربة حية قصيرة، ثم نفتح باب الأسئلة.",
                  "Word: الغلاف والملخص. العرض السابق: توزيع الجلسة 12 + 3 + 15 دقيقة. مشهد الغلاف التوضيحي مولّد، وليس لقطة تشغيل حقيقية.")
 
@@ -1143,6 +1159,7 @@ def build_presentation_from_docx(docx_path: str, out_path: str = "", *,
     import textwrap
     source = Path(docx_path)
     doc = Document(str(source))
+    _check_word_source(doc)
     sections = []
     heading = "محتوى المستند"
     items = []
@@ -1195,17 +1212,125 @@ def build_presentation_from_docx(docx_path: str, out_path: str = "", *,
     return d.save(output, defense=False)
 
 
-def deliver_defense_package(cid: str) -> str:
-    """واجهة المنسق الحالية؛ لا تبلغ عن نجاح عند فشل الإرسال."""
-    from multimodal.pro_capabilities import send_file
+# ٢. فحص مصدر Word قبل أي تحويل؛ لا يُرسل النص إلى مزود خارجي.
+def _check_word_source(doc: Any) -> None:
+    from multimodal.quality_engine import validate_research_document
+    # نضم أجزاء الفقرة معاً حتى لا تفلت رسالة تعذر موزعة على عدة runs.
+    from docx.oxml.ns import qn
+    lines = ["".join(n.text or "" for n in para.iter(qn("w:t")))
+             for para in doc.element.body.iter(qn("w:p"))]
+    report = validate_research_document("\n".join(lines), profile="general")
+    if report.get("passed") is not True:
+        raise ValueError("مستند Word لم يجتز الفحص النصي؛ صحح المحتوى قبل العرض.")
+
+
+# ٣. عرض مناقشة مستخرج من النسخة التي وافق عليها صاحب البحث صراحة.
+# لا نستخدم أرقام القالب التاريخي ولا نعيد صياغة النتائج بالنموذج.
+_DEFENSE_TOPICS = (
+    ("مشكلة البحث", ("مشكلة البحث",)),
+    ("أهداف البحث", ("اهداف البحث", "الاهداف الاجرائية")),
+    ("الفكرة العلمية", ("مفهوم الانظمة المتعددة الوكلاء", "التاصيل النظري", "الوكلاء المتعددين")),
+    ("معمارية المنظومة", ("الهندسة المعمارية", "معمارية المنظومة", "معمارية النظام")),
+    ("الأمان والحوكمة", ("الامن السيبراني", "حماية البيانات", "الامن والحوكمة")),
+    ("منهجية الدراسة", ("منهجية الدراسة", "تصميم العينة")),
+    ("النتائج وحدودها", ("النتائج الكمية", "مناقشة النتائج", "حدود الادلة")),
+    ("التوصيات", ("التوصيات والمقترحات", "توصيات للمطورين", "التوصيات")),
+    ("الخاتمة", ("الخاتمة", "خاتمة البحث")),
+)
+
+
+def _source_excerpt(text: str, limit: int = 230) -> str:
+    import textwrap
+    return textwrap.shorten(" ".join(text.split()), width=limit, placeholder=" …")
+
+
+def _defense_passages(doc: Any) -> list[tuple[str, str, str]]:
+    paragraphs = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+    selected = []
+    used = set()
+    for label, aliases in _DEFENSE_TOPICS:
+        candidates = []
+        for i, heading in enumerate(paragraphs):
+            if len(heading) > 180 or not any(a in _normalized(heading) for a in aliases):
+                continue
+            # نختار فقرة متن تالية، لا عنوان الفهرس أو سطر الأرقام وحده.
+            for j in range(i + 1, min(i + 5, len(paragraphs))):
+                body = paragraphs[j]
+                if len(body.split()) >= 25 and j not in used:
+                    candidates.append((i, j, heading, body))
+                    break
+        if not candidates:
+            raise ValueError(f"لم نجد فقرة مصدر كافية لموضوع: {label}")
+        _, j, heading, body = candidates[0]
+        used.add(j)
+        selected.append((label, heading, body))
+    return selected
+
+
+def build_defense_from_approved_word(docx_path: str, out_path: str = "", *,
+                                    human_reviewed: bool = False,
+                                    animations: bool = True, title: str = "") -> str:
+    """عرض مختصر مستخرج حرفياً من Word؛ الموافقة البشرية شرط وليست شهادة آلية."""
+    from docx import Document
+    if human_reviewed is not True:
+        raise ValueError("يلزم تأكيد مراجعة نسخة Word النهائية قبل إنشاء عرض المناقشة.")
+    source = Path(docx_path)
+    data = source.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    doc = Document(BytesIO(data))
+    _check_word_source(doc)
+    passages = _defense_passages(doc)
+    d = _Deck(animations=animations)
+    cover = d.new(dark=True, cover=True)
+    heading = title.strip() or doc.core_properties.title.strip() or next(
+        (p.text.strip() for p in doc.paragraphs if p.text.strip()), source.stem)
+    d.art_network(cover, x=.55, y=1.5, w=4.05, h=4.3)
+    d.text(cover, _source_excerpt(heading, 135), 5.25, 1.35, 7.3, 3.15,
+           size=30, bold=True, color=WHITE)
+    d.text(cover, "عرض مستخرج من نسخة البحث المراجعة", 5.25, 5.0, 7.3, .8,
+           size=20, color=GOLD)
+    d.finish(cover, 45, "السلام عليكم. بعرض لكم فكرة البحث وأهم محاوره، ثم ننتقل للتجربة والأسئلة.",
+             f"{source.name} | SHA-256: {digest}")
+    for label, section, body in passages:
+        slide = d.new(label, "مقتطف من البحث — التفاصيل في ملاحظات الشريحة",
+                      source="المصدر: نسخة Word المراجعة")
+        d.shape(slide,.7,1.9,11.93,3.65,color=WHITE,stroke=LINE,radius=True)
+        d.text(slide,_source_excerpt(body),1.0,2.15,11.3,3.05,size=26,valign="top")
+        d.text(slide,_source_excerpt(section,100),.9,5.75,11.5,.75,size=17,color=TEAL)
+        d.finish(slide,75,body + "\n\nالمقتطف لا يمثل تحققاً مستقلاً من القياسات.",
+                 f"{source.name} — {section}")
+    # ٤. تجربة مقترحة لا نتيجة مصطنعة؛ 45 + 9×75 = 720 ثانية.
+    slide = d.new("التجربة والمناقشة", "3 دقائق للتجربة ثم 15 دقيقة للأسئلة", dark=True)
+    d.callout(slide,"التجربة","إرسال طلب قصير ومراجعة المخرج والمراجع أمام اللجنة.",
+              6.8,2.0,5.7,2.6,accent=GOLD,dark=True)
+    d.callout(slide,"عند تعذر الاتصال","نعرض مثالاً محفوظاً مع توضيح أنه ليس تشغيلًا حيًا.",
+              .8,2.0,5.7,2.6,accent=MINT,dark=True)
+    d.finish(slide,180,"الحين نجرب طلب بسيط ونراجع الناتج، وبعدها نفتح باب الأسئلة.",
+             "خطة مقترحة للتجربة؛ ليست نتيجة قياس.",demo=True)
+    output = Path(out_path) if out_path else Path(tempfile.gettempdir()) / f"Defense_{uuid.uuid4().hex}.pptx"
+    if output.suffix.lower() != ".pptx":
+        raise ValueError("مسار الإخراج يجب أن ينتهي بـ .pptx")
+    return d.save(output, defense=False)
+
+
+# ٥. منع الإرسال الصامت للقالب التاريخي؛ المسار القديم متاح للمعاينة الصريحة.
+def deliver_defense_package(cid: str, *, docx_path: str = "",
+                            human_reviewed: bool = False, historical_preview: bool = False) -> str:
     if not cid:
         raise ValueError("معرّف المحادثة مطلوب")
+    if not docx_path and historical_preview is not True:
+        raise ValueError("أرفق نسخة Word النهائية وأكد مراجعتها قبل طلب عرض المناقشة.")
+    from multimodal.pro_capabilities import send_file
     with tempfile.TemporaryDirectory(prefix="defense_") as folder:
-        filename = "Albaraa_AI_OS_Defense.pptx"
-        path = build_cinematic_3d_defense_deck(str(Path(folder) / filename))
+        filename = "Albaraa_AI_OS_Defense.pptx" if docx_path else "Historical_Preview.pptx"
+        target = str(Path(folder) / filename)
+        if docx_path:
+            path = build_defense_from_approved_word(docx_path, target, human_reviewed=human_reviewed)
+        else:
+            path = build_cinematic_3d_defense_deck(target)
         if not send_file(cid, path, filename,
                          "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                         caption="عرض مناقشة التدريب التعاوني"):
+                         caption="عرض مناقشة من Word المراجع" if docx_path else "معاينة تاريخية غير نهائية"):
             raise RuntimeError("تعذر إرسال العرض التقديمي")
     return filename
 
@@ -1217,6 +1342,8 @@ def _main() -> None:
     parser.add_argument("--ai-images",action="store_true",help="تفعيل صورة الغلاف من مزود المشروع")
     parser.add_argument("--cover-image",default="",help="صورة غلاف محلية اختيارية")
     parser.add_argument("--from-word",default="",help="تحويل متن Word إلى عرض نصي")
+    parser.add_argument("--defense-word",default="",help="عرض مناقشة من Word المراجع")
+    parser.add_argument("--human-reviewed",action="store_true",help="تأكيد المراجعة البشرية")
     parser.add_argument("--audit-word",default="",help="فحص Word فقط")
     parser.add_argument("--rendered-pages",type=int,default=None,help="العدد الفعلي بعد طباعة Word")
     parser.add_argument("--page-map",default="",help="خريطة فهرس مؤكدة JSON (فحص فقط)")
@@ -1225,6 +1352,8 @@ def _main() -> None:
         page_map=json.loads(Path(args.page_map).read_text(encoding="utf-8")) if args.page_map else None
         print(json.dumps(inspect_research_docx(args.audit_word,rendered_pages=args.rendered_pages,
                                              page_map=page_map),ensure_ascii=False,indent=2))
+    elif args.defense_word:
+        print(build_defense_from_approved_word(args.defense_word,args.out,human_reviewed=args.human_reviewed,animations=not args.no_animations))
     elif args.from_word:
         print(build_presentation_from_docx(args.from_word,args.out,animations=not args.no_animations))
     else:

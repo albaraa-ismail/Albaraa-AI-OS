@@ -8,6 +8,9 @@ import re
 import time
 import threading
 import tempfile
+import logging
+from contextvars import ContextVar
+from email.utils import parsedate_to_datetime
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
@@ -32,6 +35,7 @@ from core.config import (
     SB_URL,
     URLS,
     rotated_keys,
+    load_api_keys,
 )
 from core.event_bus import BUS
 from core.failover_cache import FAILOVER, SMART_CACHE
@@ -49,15 +53,7 @@ _BUSY_MODELS: dict[str, float] = {}
 DEEP_MODES = {"office", "reasoning", "coding", "agent_deep", "arabic"}
 
 # --- تحميل وتحديث المفاتيح الجديدة من متغيرات البيئة مباشرة ---
-MISTRAL_KEYS: list[str] = [
-    k.strip()
-    for k in (
-        os.getenv("MISTRAL_API_KEY", ""),
-        os.getenv("MISTRAL_API_KEY_1", ""),
-        os.getenv("MISTRAL_API_KEY_2", ""),
-    )
-    if k.strip()
-]
+MISTRAL_KEYS: list[str] = load_api_keys("MISTRAL_API_KEY")
 
 UPDATED_OR_KEYS: list[str] = list(
     dict.fromkeys(
@@ -86,7 +82,7 @@ if not CF_ACCOUNTS and CF_ACCOUNT and CF_TOKEN:
 GEMINI_BASE_URL = URLS["gemini"]
 GEM_KEY = next(iter(GEM_KEYS), "")
 _rotated = rotated_keys
-_ALERTED_KEYS: set[str] = set()
+_ALERTED_KEYS: set[str] = set()  # توافق مع النسخة السابقة
 
 DISK_CACHE_DIR = Path("cache")
 _CACHE_LOCK = threading.RLock()
@@ -104,8 +100,20 @@ MODE_ROUTING: dict[str, list[str]] = {
     "office": ["gemini_deep", "groq", "mistral", "cohere", "openrouter", "samba"],
 }
 
-GEMINI_FAST_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash")
-GEMINI_DEEP_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite")
+# ١. إعداد النماذج دون تغيير مفاتيح البيئة الحالية
+# يمكن تصحيح أسماء النماذج من Render عند تغير كتالوج المزود.
+def _model_list(name: str, defaults: tuple[str, ...]) -> tuple[str, ...]:
+    values = tuple(dict.fromkeys(x.strip() for x in os.getenv(name, "").split(",") if x.strip()))
+    return values or defaults
+
+GEMINI_FAST_MODELS = _model_list("GEMINI_FAST_MODELS", ("gemini-3.5-flash-lite", "gemini-3.5-flash"))
+GEMINI_DEEP_MODELS = _model_list("GEMINI_DEEP_MODELS", ("gemini-3.5-flash", "gemini-3.5-flash-lite"))
+
+def _openrouter_model() -> str:
+    # لا نستخدم الموجه المدفوع تلقائياً. يُسمح فقط بمعرف مجاني صريح.
+    model = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip()
+    return model if model == "openrouter/free" or model.endswith(":free") else "openrouter/free"
+
 
 
 MISTRAL_CHAT_URL = _build_url("api.", "mistral.ai", "/v1/chat/completions")
@@ -113,13 +121,13 @@ OPENROUTER_CHAT_URL = _build_url("openrouter.ai", "/api/v1/chat/completions")
 GROQ_CHAT_URL = _build_url("api.", "groq.com", "/openai/v1/chat/completions")
 
 OPENAI_COMPAT: dict[str, tuple[str, str]] = {
-    "groq_fast": (GROQ_CHAT_URL, "openai/gpt-oss-20b"),
-    "groq": (GROQ_CHAT_URL, "openai/gpt-oss-120b"),
-    "samba": (URLS["samba"], "Meta-Llama-3.3-70B-Instruct"),
-    "openrouter": (OPENROUTER_CHAT_URL, "openrouter/auto"),
-    "mistral_fast": (MISTRAL_CHAT_URL, "mistral-small-latest"),
-    "mistral": (MISTRAL_CHAT_URL, "mistral-large-latest"),
-    "mistral_code": (MISTRAL_CHAT_URL, "codestral-latest"),
+    "groq_fast": (GROQ_CHAT_URL, os.getenv("GROQ_FAST_MODEL", "openai/gpt-oss-20b").strip() or "openai/gpt-oss-20b"),
+    "groq": (GROQ_CHAT_URL, os.getenv("GROQ_DEEP_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"),
+    "samba": (URLS["samba"], os.getenv("SAMBA_MODEL", "Meta-Llama-3.3-70B-Instruct").strip() or "Meta-Llama-3.3-70B-Instruct"),
+    "openrouter": (OPENROUTER_CHAT_URL, _openrouter_model()),
+    "mistral_fast": (MISTRAL_CHAT_URL, os.getenv("MISTRAL_FAST_MODEL", "mistral-small-latest").strip() or "mistral-small-latest"),
+    "mistral": (MISTRAL_CHAT_URL, os.getenv("MISTRAL_DEEP_MODEL", "mistral-large-latest").strip() or "mistral-large-latest"),
+    "mistral_code": (MISTRAL_CHAT_URL, os.getenv("MISTRAL_CODE_MODEL", "codestral-latest").strip() or "codestral-latest"),
 }
 KEY_POOLS: dict[str, list[str]] = {
     "gemini": GEM_KEYS,
@@ -193,15 +201,141 @@ def _url(*parts: str) -> str:
     return _build_url(*parts)
 
 
+# ٢. تصنيف الأعطال وفترات التهدئة المشتركة بين أوضاع المزود
+_LOG = logging.getLogger(__name__)
+_STATE_LOCK = threading.RLock()
+_COOLDOWNS: dict[str, float] = {}
+_ALERT_TIMES: dict[tuple[str, int], float] = {}
+_ALERT_SLOTS = threading.BoundedSemaphore(4)
+_PROVIDER_STATS: dict[str, dict[str, Any]] = {}
+_HTTP_META = threading.local()
+_BUDGET: ContextVar[Optional[dict[str, Any]]] = ContextVar("ai_budget", default=None)
+_TRUNCATED = -2
+_BLOCKED = -3
+_BUDGET_EXHAUSTED = -4
+_SKIPPED = -5
+_EMPTY_RESPONSE = -6
+_STATUS_LABELS = {
+    401: "تعذر المصادقة بالمفتاح", 402: "مشكلة دفع أو رصيد بحسب المزود",
+    403: "رفض الوصول أو الصلاحيات؛ لا يثبت نفاد الرصيد",
+    404: "المورد أو النموذج غير متاح", 429: "تجاوز حد الطلبات أو الحصة",
+    400: "طلب غير صالح أو إعداد نموذج غير متوافق", 0: "تعذر الاتصال",
+    _TRUNCATED: "استجابة مبتورة", _BLOCKED: "رفض أو حجب الاستجابة",
+    _BUDGET_EXHAUSTED: "انتهت ميزانية المحاولة", _SKIPPED: "المزود في فترة تهدئة",
+    _EMPTY_RESPONSE: "استجابة فارغة أو غير متوافقة",
+}
+
+def _family(provider: str) -> str:
+    return provider.split(":", 1)[0].split("_", 1)[0]
+
+
+def _credential_tag(provider: str, key: str) -> str:
+    return f"{_family(provider)}:{hashlib.sha256(key.encode()).hexdigest()[:16]}"
+
+
+def _route_tag(provider: str, key: str) -> str:
+    return f"{_credential_tag(provider, key)}:{provider}"
+
+
+def _available(tag: str) -> bool:
+    with _STATE_LOCK:
+        until = _COOLDOWNS.get(tag, 0.0)
+        if until <= time.monotonic():
+            _COOLDOWNS.pop(tag, None)
+            return True
+        return False
+
+
+def _cooldown(tag: str, seconds: float) -> None:
+    with _STATE_LOCK:
+        _COOLDOWNS[tag] = max(_COOLDOWNS.get(tag, 0.0), time.monotonic() + seconds)
+
+
+def _retry_after(value: Any) -> float:
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        try:
+            seconds = parsedate_to_datetime(str(value)).timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return 0.0
+    return min(86400.0, max(0.0, seconds))
+
+
+def _record_attempt(provider: str, status: int, elapsed_ms: float, success: bool) -> None:
+    with _STATE_LOCK:
+        row = _PROVIDER_STATS.setdefault(provider, {"attempts": 0, "successes": 0, "failures": 0, "last_status": None, "last_latency_ms": None})
+        row["attempts"] += 1
+        row["successes" if success else "failures"] += 1
+        row["last_status"] = status
+        row["last_latency_ms"] = round(elapsed_ms, 1)
+    print(f"AI provider={provider} status={status} response_received={success} latency_ms={elapsed_ms:.1f}", flush=True)
+
+
+def provider_runtime_report() -> dict[str, Any]:
+    # مؤشرات محلية فعلية منذ تشغيل العملية، وليست قياساً للتوافر الكلي.
+    with _STATE_LOCK:
+        return {name: dict(row) for name, row in _PROVIDER_STATS.items()}
+
+
 def _notify_key_depleted(tag: str, detail: str) -> None:
+    # الاسم القديم محفوظ للتوافق؛ التنبيه الآن يميز الرصيد عن الصلاحيات.
+    match = re.search(r"\b(401|402|403|429)\b", str(detail))
+    if not match:
+        return
+    status = int(match.group(1))
+    provider = _family(tag)
+    alert_id = (provider, status)
+    now = time.monotonic()
     with _ALERT_LOCK:
-        if tag in _ALERTED_KEYS:
+        if now - _ALERT_TIMES.get(alert_id, float("-inf")) < 3600:
             return
-        _ALERTED_KEYS.add(tag)
+        _ALERT_TIMES[alert_id] = now
     owner = os.environ.get("ADMIN_PHONE", ADMIN_PHONE)
-    if owner:
-        msg = f"⚠️ *تنبيه نفاذ الرصيد:*\nالمفتاح `{tag}` انتهى رصيده أو توقف ({detail})، وستُجرّب البدائل المتاحة."
-        send_msg(owner, msg)
+    if owner and _ALERT_SLOTS.acquire(blocking=False):
+        def deliver() -> None:
+            try:
+                send_msg(owner, f"⚠️ تنبيه مزود الذكاء الاصطناعي: {provider} — HTTP {status}\n{_STATUS_LABELS[status]}. ستُجرّب البدائل المتاحة ضمن حدود المحاولة.")
+            except Exception:
+                _LOG.warning("تعذر إرسال تنبيه المزود")
+            finally:
+                _ALERT_SLOTS.release()
+        try:
+            threading.Thread(target=deliver, name="ai-provider-alert", daemon=True).start()
+        except RuntimeError:
+            _ALERT_SLOTS.release()
+
+
+def _handle_provider_failure(provider: str, key: str, status: int) -> None:
+    credential = _credential_tag(provider, key)
+    route = _route_tag(provider, key)
+    if status in (401, 402, 429):
+        seconds = {401: 1800, 402: 1800, 429: 90}[status]
+        _cooldown(credential, max(seconds, getattr(_HTTP_META, "retry_after", 0.0)))
+    elif status in (403, 404):
+        # قد يخص الرفض نموذجاً واحداً، فلا نعطل كل نماذج المفتاح.
+        _cooldown(route, 900)
+    elif status in (0, _EMPTY_RESPONSE) or 500 <= status <= 599:
+        _cooldown(route, max(30, getattr(_HTTP_META, "retry_after", 0.0)))
+    if status in (401, 402, 403, 429):
+        _notify_key_depleted(provider, f"HTTP {status}")
+
+
+def _env_limit(name: str, default: int, low: int, high: int) -> int:
+    try:
+        return min(high, max(low, int(os.getenv(name, str(default)))))
+    except ValueError:
+        return default
+
+
+def _remaining_budget() -> float:
+    budget = _BUDGET.get()
+    return float("inf") if budget is None else budget["deadline"] - time.monotonic()
+
+
+def _budget_available() -> bool:
+    budget = _BUDGET.get()
+    return budget is None or (budget["calls"] < budget["max_calls"] and _remaining_budget() > 0.5)
 
 
 def get_green_instances() -> list[tuple[str, str]]:
@@ -304,15 +438,42 @@ def _post(
     tag: str = "",
     timeout: int = FAST_TIMEOUT,
 ) -> tuple[Optional[dict[str, Any]], int]:
+    _HTTP_META.retry_after = 0.0
+    if not _budget_available():
+        return None, _BUDGET_EXHAUSTED
+    budget = _BUDGET.get()
+    if budget is not None:
+        budget["calls"] += 1
+        timeout = min(timeout, max(0.5, _remaining_budget()))
     try:
-        res = SESSION.post(url, headers=headers or {"Content-Type": "application/json"}, json=payload, timeout=timeout)
+        res = SESSION.post(url, headers=headers or {"Content-Type": "application/json"}, json=payload,
+                           timeout=(min(8, timeout), timeout))
+        _HTTP_META.retry_after = _retry_after(res.headers.get("Retry-After"))
         if res.status_code == 200:
-            return res.json(), 200
-        print(f"خطأ المزود [{tag}]: {res.status_code}", flush=True)
+            data = res.json()
+            return (data, 200) if isinstance(data, dict) else (None, 502)
+        _LOG.warning("AI HTTP provider=%s status=%s", tag, res.status_code)
         return None, res.status_code
     except Exception as exc:
-        print(f"تعذر اتصال المزود [{tag}]: {type(exc).__name__}", flush=True)
+        _LOG.warning("AI connection provider=%s error=%s", tag, type(exc).__name__)
         return None, 0
+
+
+def _finish_status(reason: Any) -> int:
+    value = str(reason or "").upper()
+    if value in {"LENGTH", "MAX_TOKENS", "MAX_TOKEN", "MAX_OUTPUT_TOKENS"}:
+        return _TRUNCATED
+    if value in {"CONTENT_FILTER", "SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION", "REFUSAL"}:
+        return _BLOCKED
+    return 200
+
+
+def _text_parts(parts: Any) -> str:
+    if isinstance(parts, str):
+        return parts.strip()
+    if not isinstance(parts, list):
+        return ""
+    return "\n".join(p["text"] for p in parts if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str)).strip()
 
 
 def _ask_openai_compat(
@@ -327,6 +488,7 @@ def _ask_openai_compat(
     url, model = OPENAI_COMPAT[provider]
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     if provider == "openrouter":
+        model = _openrouter_model()
         headers["HTTP-Referer"] = _build_url("onrender.com")
         headers["X-Title"] = "ResearchEngine"
     payload = {
@@ -339,9 +501,16 @@ def _ask_openai_compat(
     try:
         choices = (data or {}).get("choices") or []
         first_choice = next(iter(choices), {})
-        content = first_choice.get("message", {}).get("content", "")
-        if isinstance(content, str) and content.strip():
-            return content.strip(), 200
+        message = first_choice.get("message", {})
+        finish = _finish_status(first_choice.get("finish_reason"))
+        content_parts = message.get("content")
+        if finish == _BLOCKED or message.get("refusal") or (isinstance(content_parts, list) and any(isinstance(part, dict) and part.get("type") == "refusal" for part in content_parts)):
+            return None, _BLOCKED
+        if finish == _TRUNCATED:
+            return None, _TRUNCATED
+        content = _text_parts(message.get("content", ""))
+        if content:
+            return content, 200
     except (TypeError, AttributeError):
         pass
     return None, status
@@ -364,34 +533,37 @@ def _ask_gemini(
     }
     gem_base = URLS.get("gemini") or _build_url("generativelanguage.", "googleapis.com", "/v1beta/models/")
     models = GEMINI_DEEP_MODELS if deep else GEMINI_FAST_MODELS
-    last_status = 0
+    last_status = _SKIPPED
     for model in models:
-        if time.time() < _BUSY_MODELS.get(model, 0):
+        model_tag = _route_tag("gemini:" + model, key)
+        if not _available(model_tag):
             continue
         data, status = _post(
-            f"{gem_base}{model}:generateContent",
-            payload,
+            f"{gem_base}{model}:generateContent", payload,
             headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-            tag=f"gemini:{model}",
-            timeout=timeout,
+            tag=f"gemini:{model}", timeout=timeout,
         )
         last_status = status
         try:
-            candidates = (data or {}).get("candidates", [])
-            first_cand = next(iter(candidates), {})
-            parts = first_cand.get("content", {}).get("parts", [])
-            first_part = next(iter(parts), {})
-            text = first_part.get("text", "")
-            if isinstance(text, str) and text.strip():
-                return text.strip(), 200
+            if (data or {}).get("promptFeedback", {}).get("blockReason") not in (None, "", "BLOCK_REASON_UNSPECIFIED"):
+                return None, _BLOCKED
+            first_cand = next(iter((data or {}).get("candidates", [])), {})
+            finish = _finish_status(first_cand.get("finishReason"))
+            if finish == _BLOCKED:
+                return None, _BLOCKED
+            if finish == _TRUNCATED:
+                return None, _TRUNCATED
+            text = _text_parts(first_cand.get("content", {}).get("parts", []))
+            if text:
+                return text, 200
         except (TypeError, AttributeError):
             pass
-        if status == 503:
-            _BUSY_MODELS[model] = time.time() + 180
-            continue
-        if status == 429:
+        if status in (401, 402, 429, _BUDGET_EXHAUSTED):
             break
+        if status in (403, 404, 503):
+            _cooldown(model_tag, 900 if status in (403, 404) else 90)
     return None, last_status
+
 
 
 
@@ -405,23 +577,20 @@ def _ask_cohere(
 ) -> tuple[Optional[str], int]:
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     payload = {
-        "model": "command-a-03-2025",
+        "model": os.getenv("COHERE_MODEL", "command-a-03-2025").strip() or "command-a-03-2025",
         "messages": _messages(prompt, system),
         "temperature": temp,
         "max_tokens": min(max_tokens, 8192),
     }
     data, status = _post(URLS["cohere"], payload, headers, "cohere", timeout=timeout)
     try:
+        finish = _finish_status((data or {}).get("finish_reason"))
+        if finish != 200:
+            return None, finish
         content = (data or {}).get("message", {}).get("content")
-        if isinstance(content, list):
-            first_item = next(iter(content), {})
-            text = first_item.get("text", "") if isinstance(first_item, dict) else ""
-        elif isinstance(content, dict):
-            text = content.get("text", "")
-        else:
-            text = ""
-        if isinstance(text, str) and text.strip():
-            return text.strip(), 200
+        text = _text_parts([content] if isinstance(content, dict) else content)
+        if text:
+            return text, 200
     except (TypeError, AttributeError):
         pass
     return None, status
@@ -431,27 +600,46 @@ def _ask_cloudflare(prompt: str, system: str, temp: float, timeout: int = FAST_T
         return None
     cf_model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
     for idx, (acc_id, token) in enumerate(CF_ACCOUNTS, 1):
-        tag = f"cloudflare#{idx}:{acc_id[:6]}"
+        tag = _route_tag("cloudflare", token)
+        if not _budget_available() or not _available(_credential_tag("cloudflare", token)) or not _available(tag):
+            continue
         if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(tag):
             continue
         url = _build_url("api.", "cloudflare.com", f"/client/v4/accounts/{acc_id}/ai/run/{cf_model}")
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        started = time.monotonic()
         data, status = _post(
             url,
             {"messages": _messages(prompt, system), "temperature": temp},
             headers,
-            tag,
+            "cloudflare",
             timeout=timeout,
         )
+        elapsed = (time.monotonic() - started) * 1000
+        if status == _BUDGET_EXHAUSTED:
+            break
         try:
-            resp = (data or {}).get("result", {}).get("response")
+            result = (data or {}).get("result", {})
+            finish = _finish_status(result.get("finish_reason"))
+            if finish == _BLOCKED:
+                _record_attempt("cloudflare", _BLOCKED, elapsed, False)
+                return "عذراً، لا يمكنني تنفيذ هذا الطلب."
+            if finish == _TRUNCATED:
+                _record_attempt("cloudflare", _TRUNCATED, elapsed, False)
+                return None
+            resp = result.get("response")
             if isinstance(resp, str) and resp.strip():
                 if hasattr(FAILOVER, "record_success"):
-                    FAILOVER.record_success(tag)
+                    FAILOVER.record_success(tag, elapsed)
+                _record_attempt("cloudflare", status, elapsed, True)
                 return resp.strip()
         except AttributeError:
             pass
-        if status in (401, 403, 429) and hasattr(FAILOVER, "record_failure"):
+        if status == 200:
+            status = _EMPTY_RESPONSE
+        _record_attempt("cloudflare", status, elapsed, False)
+        _handle_provider_failure("cloudflare", token, status)
+        if (status == 0 or 500 <= status <= 599) and hasattr(FAILOVER, "record_failure"):
             FAILOVER.record_failure(tag)
     return None
 
@@ -467,34 +655,49 @@ def _call_provider(
     if provider == "cloudflare":
         return _ask_cloudflare(prompt, system, temp, timeout=timeout)
 
-    keys = _rotated(KEY_POOLS.get(provider, []))
-    for idx, key in enumerate(keys):
-        key_tag = f"{provider}:{hashlib.sha256(key.encode()).hexdigest()[:12]}"
+    keys = _rotated(list(dict.fromkeys(KEY_POOLS.get(provider, []))))
+    attempted = 0
+    per_provider = _env_limit("AI_KEYS_PER_PROVIDER", 2, 1, 10)
+    for key in keys:
+        if attempted >= per_provider or not _budget_available():
+            break
+        credential = _credential_tag(provider, key)
+        key_tag = _route_tag(provider, key)
+        if not _available(credential) or not _available(key_tag):
+            continue
         if hasattr(FAILOVER, "is_available") and not FAILOVER.is_available(key_tag):
             continue
-
+        attempted += 1
+        _HTTP_META.retry_after = 0.0
+        started = time.monotonic()
         if provider in OPENAI_COMPAT:
             res, status = _ask_openai_compat(provider, key, prompt, system, temp, max_tokens, timeout=timeout)
-        elif provider == "gemini_deep":
-            res, status = _ask_gemini(key, prompt, system, temp, max_tokens, deep=True, timeout=timeout)
-        elif provider == "gemini":
-            res, status = _ask_gemini(key, prompt, system, temp, max_tokens, deep=False, timeout=timeout)
+        elif provider in ("gemini_deep", "gemini"):
+            res, status = _ask_gemini(key, prompt, system, temp, max_tokens, deep=provider == "gemini_deep", timeout=timeout)
         elif provider == "cohere":
             res, status = _ask_cohere(key, prompt, system, temp, max_tokens, timeout=timeout)
         else:
             res, status = None, 0
-
+        elapsed = (time.monotonic() - started) * 1000
+        if status in (_SKIPPED, _BUDGET_EXHAUSTED):
+            continue
+        if status == 200 and not res:
+            status = _EMPTY_RESPONSE
+        _record_attempt(provider, status, elapsed, bool(res))
+        if status == _BLOCKED:
+            # لا ننتقل لمزود آخر لتجاوز رفض السلامة الصريح.
+            return "عذراً، لا يمكنني تنفيذ هذا الطلب."
         if res:
             if hasattr(FAILOVER, "record_success"):
-                FAILOVER.record_success(key_tag)
+                FAILOVER.record_success(key_tag, elapsed)
             return res
-
-        if hasattr(FAILOVER, "record_failure"):
-            FAILOVER.record_failure(key_tag)
-        if status in (401, 402, 403, 429):
-            _notify_key_depleted(key_tag, f"كود {status}")
-        if idx < len(keys) - 1:
-            time.sleep(0.4)
+        if status == 0 or 500 <= status <= 599:
+            if hasattr(FAILOVER, "record_failure"):
+                FAILOVER.record_failure(key_tag)
+        _handle_provider_failure(provider, key, status)
+        if status in (400, 404, _TRUNCATED):
+            # تغيير المفتاح لن يصلح صيغة الطلب أو طول الاستجابة في النموذج نفسه.
+            break
     return None
 
 
@@ -534,48 +737,62 @@ def ai_ask(
 ) -> str:
     dev_mode = os.environ.get("DEV_MODE", "false").lower() == "true"
     # المفتاح الدقيق يمنع خلط طلبات الكود أو درجات الحرارة المختلفة.
-    cache_prompt = _disk_cache_key(prompt, system, f"{mode}:{temperature}:{max_tokens}:v3")
+    cache_prompt = _disk_cache_key(prompt, system, f"{mode}:{temperature}:{max_tokens}:v4")
     d_key = cache_prompt
     # لا نغير ردود المحادثة العامة أو رفض الطلبات غير المكتبية.
     check_artifact = mode == "office"
 
     if dev_mode and use_cache:
         disk_hit = _get_disk_cache(d_key)
-        if disk_hit and (not check_artifact or not artifact_failure_reason(disk_hit)):
+        if disk_hit and not artifact_failure_reason(disk_hit):
             return _sanitize_output(disk_hit, prompt)
 
     if use_cache:
         cached = SMART_CACHE.get(cache_prompt, "", mode)
-        if cached and (not check_artifact or not artifact_failure_reason(cached)):
+        if cached and not artifact_failure_reason(cached):
             return _sanitize_output(cached, prompt)
 
-    req_timeout = DEEP_TIMEOUT if mode in DEEP_MODES else FAST_TIMEOUT
-    providers = MODE_ROUTING.get(mode, MODE_ROUTING["general"])
-    for provider in providers:
-        reply = _call_provider(provider, prompt, system, temperature, max_tokens, timeout=req_timeout)
-        if reply:
-            clean_reply = _sanitize_output(reply, prompt)
-            if not clean_reply:
-                continue
-            if check_artifact and artifact_failure_reason(clean_reply):
-                # لا نحفظ رسالة الرفض أو الخطأ كمحتوى صالح، ولا نكرر الطلب
-                # لدى مزود آخر إذا كانت الرسالة رفضاً؛ يعالج المستدعي النقص.
-                print(f"رد مكتبي غير صالح [{provider}]", flush=True)
-                if re.search(r"(?:error|unavailable|rate limit|too many requests|timeout|تعذر|مشغولة)", clean_reply[:160], re.I) and not re.search(r"(?:sorry|cannot|can't|can’t|unable|لا أستطيع|لا يمكنني)", clean_reply[:160], re.I):
+    # ٣. ميزانية مستقلة لكل طلب نصي، دون حذف المزودين أو تغيير الواجهة.
+    deep = mode in DEEP_MODES
+    seconds = _env_limit("AI_DEEP_BUDGET_SEC", 180, 10, 900) if deep else _env_limit("AI_FAST_BUDGET_SEC", 65, 5, 300)
+    max_calls = _env_limit("AI_DEEP_MAX_CALLS", 12, 1, 40) if deep else _env_limit("AI_FAST_MAX_CALLS", 8, 1, 30)
+    token = _BUDGET.set({"deadline": time.monotonic() + seconds, "calls": 0, "max_calls": max_calls})
+    try:
+        req_timeout = DEEP_TIMEOUT if mode in DEEP_MODES else FAST_TIMEOUT
+        providers = MODE_ROUTING.get(mode, MODE_ROUTING["general"])
+        for provider in providers:
+            if not _budget_available():
+                break
+            started = time.monotonic()
+            reply = _call_provider(provider, prompt, system, temperature, max_tokens, timeout=req_timeout)
+            if reply:
+                clean_reply = _sanitize_output(reply, prompt)
+                if not clean_reply:
                     continue
-                return "عذراً، تعذر توليد المحتوى المكتبي المطلوب. يرجى مراجعة الطلب."
-            if dev_mode and use_cache:
-                _set_disk_cache(d_key, clean_reply)
-            if use_cache:
-                SMART_CACHE.set(cache_prompt, clean_reply, "", mode)
-            if hasattr(BUS, "publish"):
-                try:
-                    BUS.publish("ai_response", {"provider": provider, "mode": mode})
-                except Exception:
-                    pass
-            return clean_reply
+                if check_artifact and artifact_failure_reason(clean_reply):
+                    # لا نحفظ رسالة الرفض أو الخطأ كمحتوى صالح، ولا نكرر الطلب
+                    # لدى مزود آخر إذا كانت الرسالة رفضاً؛ يعالج المستدعي النقص.
+                    print(f"رد مكتبي غير صالح [{provider}]", flush=True)
+                    if re.search(r"(?:error|unavailable|rate limit|too many requests|timeout|تعذر|مشغولة)", clean_reply[:160], re.I) and not re.search(r"(?:sorry|cannot|can't|can’t|unable|لا أستطيع|لا يمكنني)", clean_reply[:160], re.I):
+                        continue
+                    return "عذراً، تعذر توليد المحتوى المكتبي المطلوب. يرجى مراجعة الطلب."
+                if artifact_failure_reason(clean_reply):
+                    return clean_reply
+                if dev_mode and use_cache:
+                    _set_disk_cache(d_key, clean_reply)
+                if use_cache:
+                    SMART_CACHE.set(cache_prompt, clean_reply, "", mode)
+                if hasattr(BUS, "publish"):
+                    try:
+                        BUS.publish("ai_response", {"provider": provider, "mode": mode, "elapsed_ms": round((time.monotonic() - started) * 1000, 1)})
+                    except Exception:
+                        pass
+                return clean_reply
 
-    return "عذراً، جميع محركات الذكاء الاصطناعي مشغولة حالياً. يرجى المحاولة بعد قليل."
+        return "عذراً، جميع محركات الذكاء الاصطناعي مشغولة حالياً. يرجى المحاولة بعد قليل."
+
+    finally:
+        _BUDGET.reset(token)
 
 
 # ٣. تحليل الصور
@@ -592,6 +809,8 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
             payload["systemInstruction"] = {"parts": [{"text": system}]}
 
         for key in _rotated(GEM_KEYS):
+            if not _available(_credential_tag("gemini", key)):
+                continue
             for model in GEMINI_FAST_MODELS:
                 data, status = _post(
                     f"{gem_base}{model}:generateContent",
@@ -603,19 +822,25 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
                 try:
                     candidates = (data or {}).get("candidates") or []
                     first_cand = next(iter(candidates), {})
+                    if (data or {}).get("promptFeedback", {}).get("blockReason") not in (None, "", "BLOCK_REASON_UNSPECIFIED") or _finish_status(first_cand.get("finishReason")) == _BLOCKED:
+                        return None
+                    if _finish_status(first_cand.get("finishReason")) == _TRUNCATED:
+                        continue
                     parts = first_cand.get("content", {}).get("parts") or []
-                    first_part = next(iter(parts), {})
-                    text = first_part.get("text", "")
+                    text = _text_parts(parts)
                     if isinstance(text, str) and text.strip():
                         return text.strip()
                 except (TypeError, AttributeError):
                     pass
-                if status in (429, 503):
+                if status in (401, 402, 429, 503):
+                    _handle_provider_failure("gemini", key, status)
                     break
 
 
     # احتياطي تحليل الصور عبر Mistral Pixtral إذا انشغلت مفاتيح Gemini
     for m_key in _rotated(MISTRAL_KEYS):
+        if not _available(_credential_tag("mistral", m_key)) or not _available(_route_tag("mistral_vision", m_key)):
+            continue
         headers = {"Authorization": f"Bearer {m_key}", "Content-Type": "application/json"}
         msgs: list[dict[str, Any]] = []
         if system:
@@ -628,10 +853,18 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
             ],
         })
         m_payload = {"model": "pixtral-12b-2409", "messages": msgs, "temperature": 0.2, "max_tokens": 4096}
-        data, _ = _post(MISTRAL_CHAT_URL, m_payload, headers, "vision:mistral", timeout=DEEP_TIMEOUT)
+        data, status = _post(MISTRAL_CHAT_URL, m_payload, headers, "vision:mistral", timeout=DEEP_TIMEOUT)
+        if status != 200:
+            _handle_provider_failure("mistral_vision", m_key, status)
         try:
             choices = (data or {}).get("choices") or []
-            content = next(iter(choices), {}).get("message", {}).get("content", "")
+            choice = next(iter(choices), {})
+            message = choice.get("message", {})
+            if _finish_status(choice.get("finish_reason")) == _BLOCKED or message.get("refusal"):
+                return None
+            if _finish_status(choice.get("finish_reason")) == _TRUNCATED:
+                continue
+            content = _text_parts(message.get("content", ""))
             if isinstance(content, str) and content.strip():
                 return content.strip()
         except (TypeError, AttributeError):
@@ -648,7 +881,7 @@ def ai_generate_image(prompt: str) -> Optional[bytes]:
         mode="agent_fast",
         use_cache=True,
     )
-    en_prompt = prompt if "عذراً، جميع محركات" in translated else translated
+    en_prompt = prompt if artifact_failure_reason(translated) else translated
 
     for acc_id, token in CF_ACCOUNTS:
         cf_img_url = _build_url("api.", "cloudflare.com", f"/client/v4/accounts/{acc_id}/ai/run/@cf/black-forest-labs/flux-1-schnell")
@@ -735,12 +968,12 @@ def _ping_single_key(item: tuple[str, int, str]) -> str:
                 info = r.json().get("data", {})
                 usage = round(float(info.get("usage", 0)), 4)
                 limit = info.get("limit")
-                bal_txt = f"المتبقي: ${round(float(limit) - usage, 4)} من ${limit}" if limit is not None else f"مستهلك: ${usage} / باقة مجانية"
+                bal_txt = f"المتبقي: ${round(float(limit) - usage, 4)} من ${limit}" if limit is not None else f"مستهلك: ${usage} / لم يُحدد سقف للمفتاح"
                 return f"🌐 OpenRouter #{idx} (`{masked}`): ✅ نشط ({bal_txt})"
             return f"🌐 OpenRouter #{idx} (`{masked}`): ❌ خطأ ({r.status_code})"
 
         if provider == "gemini":
-            r = SESSION.get(f"{gem_base}gemini-3.5-flash", headers={"x-goog-api-key": k}, timeout=8)
+            r = SESSION.get(f"{gem_base.rstrip('/')}", headers={"x-goog-api-key": k}, timeout=8)
             return f"✨ Gemini #{idx} (`{masked}`): ✅ نشط" if r.status_code == 200 else f"✨ Gemini #{idx} (`{masked}`): ❌ ({r.status_code})"
 
         if provider == "groq":
@@ -834,6 +1067,12 @@ def inspect_api_keys_report() -> str:
         else:
             lines.append("  • *Green API*: ❌ ناقص")
 
+        runtime = provider_runtime_report()
+        if runtime:
+            lines.append("\n📊 محاولات التوليد النصي المحلية منذ تشغيل العملية:")
+            for provider, row in sorted(runtime.items()):
+                lines.append(f"  • {provider}: {row['successes']}/{row['attempts']} رد مسترجع؛ آخر حالة {row['last_status']}؛ {row['last_latency_ms']} ms")
+        lines.append("فحص المفاتيح لا يثبت صلاحية كل نموذج أو توفر رصيد مجاني.")
         return "\n".join(lines)
     except Exception as exc:
         return f"⚠️ حدث خطأ أثناء الفحص: {type(exc).__name__}"

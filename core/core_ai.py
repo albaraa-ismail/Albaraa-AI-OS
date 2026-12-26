@@ -498,6 +498,32 @@ def _call_provider(
     return None
 
 
+# ============================================================
+# ١. تمييز رسائل تعذر التوليد عن المحتوى المكتبي المطلوب
+# ============================================================
+_ARTIFACT_FAILURE_PATTERNS = (
+    r"^(?:i(?: am|'m) sorry[, ]* (?:but )?)?i (?:can(?:not|'t)|am unable to) (?:fulfill|fulfil|complete|process|comply with|assist with|help with|provide|generate)\b",
+    r"^(?:sorry[, ]+(?:but )?)?i (?:can(?:not|'t)|am unable to)\b",
+    r"^(?:عذرا[،, ]*|اعتذر[،, ]*|اسف[،, ]*)?(?:ولكن |لكن )?(?:لا (?:استطيع|يمكنني|يمكننا)|لن (?:استطيع|يمكنني)|تعذر (?:تنفيذ|توليد|معالجة|الاتصال)|جميع محركات الذكاء الاصطناعي مشغولة)",
+    r"^(?:error\s*:|internal server error\b|service unavailable\b|rate limit exceeded\b|too many requests\b|gateway timeout\b)",
+)
+
+
+def artifact_failure_reason(text: Any) -> Optional[str]:
+    # فحص محافظ لبداية الرد؛ لا يحكم على صحة البحث أو اكتماله العلمي.
+    if not isinstance(text, str) or not text.strip():
+        return "empty"
+    normalized = text.strip().casefold().replace("’", "'").replace("‘", "'")
+    normalized = re.sub(r"^[\s*#_>⚠️]+", "", normalized)
+    normalized = re.sub(r"[\u064b-\u065f\u0670]", "", normalized)
+    normalized = normalized.translate(str.maketrans("أإآ", "ااا"))
+    normalized = re.sub(r"\s+", " ", normalized)
+    if any(re.search(pattern, normalized) for pattern in _ARTIFACT_FAILURE_PATTERNS):
+        return "failure_message"
+    return None
+
+
+# ٢. توجيه الطلب والتحقق من الرد قبل التخزين والإرجاع
 def ai_ask(
     prompt: str,
     system: str = "",
@@ -508,17 +534,19 @@ def ai_ask(
 ) -> str:
     dev_mode = os.environ.get("DEV_MODE", "false").lower() == "true"
     # المفتاح الدقيق يمنع خلط طلبات الكود أو درجات الحرارة المختلفة.
-    cache_prompt = _disk_cache_key(prompt, system, f"{mode}:{temperature}:{max_tokens}:v2")
+    cache_prompt = _disk_cache_key(prompt, system, f"{mode}:{temperature}:{max_tokens}:v3")
     d_key = cache_prompt
+    # لا نغير ردود المحادثة العامة أو رفض الطلبات غير المكتبية.
+    check_artifact = mode == "office"
 
     if dev_mode and use_cache:
         disk_hit = _get_disk_cache(d_key)
-        if disk_hit:
+        if disk_hit and (not check_artifact or not artifact_failure_reason(disk_hit)):
             return _sanitize_output(disk_hit, prompt)
 
     if use_cache:
         cached = SMART_CACHE.get(cache_prompt, "", mode)
-        if cached:
+        if cached and (not check_artifact or not artifact_failure_reason(cached)):
             return _sanitize_output(cached, prompt)
 
     req_timeout = DEEP_TIMEOUT if mode in DEEP_MODES else FAST_TIMEOUT
@@ -527,6 +555,15 @@ def ai_ask(
         reply = _call_provider(provider, prompt, system, temperature, max_tokens, timeout=req_timeout)
         if reply:
             clean_reply = _sanitize_output(reply, prompt)
+            if not clean_reply:
+                continue
+            if check_artifact and artifact_failure_reason(clean_reply):
+                # لا نحفظ رسالة الرفض أو الخطأ كمحتوى صالح، ولا نكرر الطلب
+                # لدى مزود آخر إذا كانت الرسالة رفضاً؛ يعالج المستدعي النقص.
+                print(f"رد مكتبي غير صالح [{provider}]", flush=True)
+                if re.search(r"(?:error|unavailable|rate limit|too many requests|timeout|تعذر|مشغولة)", clean_reply[:160], re.I) and not re.search(r"(?:sorry|cannot|can't|can’t|unable|لا أستطيع|لا يمكنني)", clean_reply[:160], re.I):
+                    continue
+                return "عذراً، تعذر توليد المحتوى المكتبي المطلوب. يرجى مراجعة الطلب."
             if dev_mode and use_cache:
                 _set_disk_cache(d_key, clean_reply)
             if use_cache:
@@ -541,6 +578,7 @@ def ai_ask(
     return "عذراً، جميع محركات الذكاء الاصطناعي مشغولة حالياً. يرجى المحاولة بعد قليل."
 
 
+# ٣. تحليل الصور
 def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "") -> Optional[str]:
     b64_data = base64.b64encode(image_bytes).decode("utf-8")
     gem_base = URLS.get("gemini") or _build_url("generativelanguage.", "googleapis.com", "/v1beta/models/")
@@ -602,6 +640,7 @@ def ai_vision(image_bytes: bytes, mime_type: str, prompt: str, system: str = "")
     return None
 
 
+# ٤. توليد الصور
 def ai_generate_image(prompt: str) -> Optional[bytes]:
     # يسمح بتوليد صور الأغلفة مثل بقية الصور.
     translated = ai_ask(
@@ -633,6 +672,7 @@ def ai_generate_image(prompt: str) -> Optional[bytes]:
     return None
 
 
+# ٥. الاستجابات المنظمة
 def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict[str, Any]:
     strict_system = f"{system}\nأجب بصيغة JSON صالحة فقط بدون أي نص إضافي أو علامات Markdown.".strip()
     raw = ai_ask(prompt, system=strict_system, temperature=0.1, mode=mode, use_cache=True)
@@ -645,6 +685,7 @@ def ai_ask_json(prompt: str, system: str = "", mode: str = "agent_fast") -> dict
         return {"raw_response": raw, "parse_error": True}
 
 
+# ٦. مفاتيح البحث وفحص المزودين
 def _get_search_keys() -> tuple[list[str], list[str]]:
     tavily = [
         k.strip()

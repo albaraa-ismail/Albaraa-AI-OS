@@ -5,7 +5,7 @@
 import re
 import logging
 import time
-from core.core_ai import ai_ask, ai_ask_json, send_msg
+from core.core_ai import ai_ask, ai_ask_json, send_msg, artifact_failure_reason
 from core.event_bus import BUS
 from intelligence.builder_agent import BuilderAgent
 from intelligence.learning_agent import QualityReviewerAgent
@@ -69,6 +69,8 @@ class ChiefOrchestrator:
     # إثراء طلب المستند بالقواعد الدائمة وسياق المحادثات.
     def _enrich_doc_prompt(self, tenant_id: str, prompt: str) -> str:
         hist = get_context(tenant_id, prompt)
+        if hist:
+            hist, _ = PII_MASKER.mask(hist)
         # محرك المستندات يتولى تحميل الشعارات؛ لا نرسل المسارات الداخلية للنموذج.
         if not hist:
             return prompt
@@ -79,10 +81,10 @@ class ChiefOrchestrator:
         """تنفيذ طلبات السيرة الذاتية للبراء فوراً سواء كنص أو كملف Word/PDF."""
         low = text.lower()
         cv_text = get_albaraa_cv_text()
-        if any(k in low for k in ("ملف", "word", "وورد", "docx")):
+        if notify_whatsapp and any(k in low for k in ("word", "وورد", "docx")):
             make_word(cid, f"السيرة الذاتية الرسمية\n\n{cv_text}")
             return "تم تشغيل مولد ملف السيرة الذاتية؛ تحقق من وصول الملف."
-        if "pdf" in low:
+        if notify_whatsapp and "pdf" in low:
             make_pdf_report(cid, f"السيرة الذاتية الرسمية\n\n{cv_text}")
             return "تم تشغيل مولد PDF للسيرة الذاتية؛ تحقق من وصول الملف."
         if notify_whatsapp:
@@ -129,7 +131,7 @@ class ChiefOrchestrator:
             "حلل المتطلبات التالية وحدد جميع الملفات أو الأنظمة الملموسة المطلوب تسليمها في المشروع.\n"
             "اختر من القائمة فقط: word, excel, pptx, pdf, dashboard\n"
             'أرجع JSON فقط بهذا الشكل: {"deliverables": ["word", ...], "topic": "عنوان المشروع المختصر"}\n\n'
-            f"المتطلبات:\n{self._compress_context(requirements, 1800)}"
+            f"المتطلبات:\n{requirements}"
         )
         decision = ai_ask_json(judge_prompt, "أنت مدير مشاريع تقني تحدد مخرجات التسليم بدقة.", mode="agent_fast")
         items = decision.get("deliverables") if isinstance(decision, dict) else []
@@ -139,7 +141,7 @@ class ChiefOrchestrator:
         if not isinstance(items, list) or not items:
             return []
 
-        rich_task = f"{topic}\n\nالمتطلبات والتفاصيل المعتمدة:\n{self._compress_context(plan_or_answer, 4500)}"
+        rich_task = f"{topic}\n\nطلب المستخدم الأصلي:\n{requirements}\n\nمقترح الوكيل (ليس بديلاً عن الطلب):\n{self._compress_context(plan_or_answer, 4500)}"
         produced: list[str] = []
         builders = {
             "word": ("مستند Word", lambda: make_word(cid, rich_task)),
@@ -154,11 +156,58 @@ class ChiefOrchestrator:
                 try:
                     result = fn()
                     # الدوال القديمة لا تعيد حالة التسليم؛ لا نعدّها تسليماً مؤكداً.
-                    if result is not False:
+                    if result is True or result is None:
                         produced.append(label)
                 except Exception as exc:
                     LOG.warning("تعذر تنفيذ مخرج %s: %s", key, type(exc).__name__)
         return produced
+
+    # ٤.١ تحديد نوع المخرج من توجيه المستخدم لا من محتوى المرفق.
+    def _document_route(self, text: str) -> str | None:
+        instruction = text.split("المتطلبات والبيانات المستخرجة من المرفق:", 1)[0].lower()
+        groups = {
+            "word": ("ملف وورد", "وثيقة وورد", "تقرير وورد", "word", "docx", "بحث تدريب", "بحث بديل", "بحث تخرج", "مشروع تخرج", "بحث علمي", "بحث أكاديمي", "بحث اكاديمي", "دراسة أكاديمية", "40 صفحة"),
+            "defense": ("عرض المناقشة", "مناقشة 3d", "عرض سينمائي", "عرض 3d", "حقيبة المناقشة"),
+            "pptx": ("عرض تقديمي", "عرض بوربوينت", "بوربوينت", "pptx", "شرائح عرض", "powerpoint"),
+            "excel": ("ملف اكسل", "ملف إكسل", "جدول اكسل", "لوحة إكسل", "لوحة اكسل", "excel", "xlsx"),
+            "pdf": ("تقرير pdf", "ملف pdf", "pdf رسمي"),
+            "dashboard": ("لوحة تحكم", "لوحة بيانات", "لوحه تحكم", "داشبورد", "dashboard", "باور بي اي", "power bi"),
+        }
+        # عند طلب مخرج الآن وآخر لاحقاً ننفذ الأول فقط؛ لا نبدأ عرضاً قبل مراجعة البحث.
+        first_stage = re.split(r"(?:وبعدين|وبعدها|ثم|لاحقاً|لاحقا|بعد مراجعة|بعد اعتماد)", instruction, maxsplit=1)[0]
+        def matches(part):
+            found = []
+            for kind, terms in groups.items():
+                for term in terms:
+                    m = re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", part) if term.isascii() else re.search(re.escape(term), part)
+                    if m:
+                        found.append((m.start(), kind))
+            return min(found)[1] if found else None
+        return matches(first_stage) or matches(instruction)
+
+    # ٤.٢ تسجيل نتيجة المولد دون اعتبار العودة الصامتة إثباتاً للتسليم.
+    def _execute_document(self, cid, session, sname, t0, kind, task, masked_prompt):
+        if kind == "defense":
+            if session.get("role") != "admin":
+                return self._abort(cid, t0, "DEFENSE_DENIED", {}, "عرض المناقشة الخاص متاح للمسؤول فقط.")
+            from intelligence.presentation_agent import deliver_defense_package
+            result = deliver_defense_package(cid)
+            confirmed = isinstance(result, str) and bool(result.strip())
+        else:
+            builders = {"word": make_word, "pptx": make_pptx, "excel": make_excel,
+                        "pdf": make_pdf_report, "dashboard": make_live_powerbi}
+            result = builders[kind](cid, task)
+            confirmed = result is True
+        if result is False:
+            return self._abort(cid, t0, "DOCUMENT_FAILED", {"kind": kind}, "لم يكتمل إنشاء المخرج أو إرساله؛ راجع رسالة المولد.")
+        elapsed = time.monotonic() - t0
+        status = "تم تأكيد إرسال المخرج من المولد." if confirmed else "انتهى استدعاء المولد دون تأكيد التسليم؛ راجع رسائله وتحقق من وصول الملف."
+        save_last_output(cid, kind, masked_prompt, status)
+        save_memory(session["tenant_id"], session["role"], sname, masked_prompt, status)
+        log_kpi(session["role"], f"orchestrator:{kind}:{'confirmed' if confirmed else 'unverified'}", elapsed, kind)
+        MONITOR.record_end("chief_orchestrator", elapsed, success=confirmed)
+        AUDIT_LEDGER.append(cid, "DOCUMENT_CONFIRMED" if confirmed else "DOCUMENT_UNVERIFIED", {"kind": kind})
+        return status
 
     # ==================== ٥. تنسيق الوكلاء ومراجعة الإجابات ====================
     def _run_collaborative_pipeline(self, normalized: str, intent: str, chosen_agent: str, memory_ctx: str) -> tuple[str, list[str]]:
@@ -215,7 +264,7 @@ class ChiefOrchestrator:
             active_agents.append("QualityReviewerAgent")
             try:
                 reviewed = self.reviewer.review_and_refine(normalized, raw_answer)
-                if isinstance(reviewed, str) and reviewed.strip() and "عذراً" not in reviewed and "⚠️" not in reviewed:
+                if isinstance(reviewed, str) and reviewed.strip() and not artifact_failure_reason(reviewed) and "⚠️" not in reviewed:
                     raw_answer = reviewed
             except Exception as exc:
                 LOG.warning("تعذرت مراجعة الجودة: %s", type(exc).__name__)
@@ -238,7 +287,7 @@ class ChiefOrchestrator:
             return "✅ تم حفظ القاعدة في الذاكرة الدائمة وسيتم الالتزام بها في جميع المخرجات القادمة." if saved else "⚠️ تعذّر حفظ القاعدة، تأكد من كتابة نص واضح بعد النقطتين."
 
         # 2. اقتراح تطوير وفحص ذاتي للنظام
-        if "اقترح تطوير" in clean_msg:
+        if re.match(r"^اقترح تطوير(?:\s|$)", clean_msg):
             ctx = get_context(session["tenant_id"], "تطوير وتحسين الأداء")
             diag_prompt = (
                 "بصفتك مهندس النظم في Albaraa-AI-OS، قدّم 4 مقترحات تطوير عملية ومحددة لرفع كفاءة الوكلاء والسرعة وجودة المخرجات بناءً على سجل النظام:\n"
@@ -285,7 +334,7 @@ class ChiefOrchestrator:
 
             # استجابة فورية لطلب السيرة الذاتية للبراء (بدون إخفاء بياناته بـ PII_MASKER)
             pred_preview = INTENT_CLASSIFIER.predict(raw_msg)
-            if pred_preview.get("intent") == "profile_cv" and any(
+            if pred_preview.get("intent") == "profile_cv" and self._document_route(raw_msg) in (None, "word", "pdf") and not any(k in raw_msg.lower() for k in ("بحث", "دراسة", "مشروع تخرج", "فصول")) and any(
                 k in raw_msg.lower() for k in ("سيرة", "سيره", "الذاتية", "الذاتيه", "cv")
             ):
                 if session.get("role") != "admin":
@@ -308,76 +357,20 @@ class ChiefOrchestrator:
                         f"الطلب الأصلي: {last_out.get('prompt', '')}\n"
                         f"المحتوى السابق:\n{self._compress_context(last_out.get('content', ''), 3000)}"
                     )
+                else:
+                    return self._abort(cid, t0, "EDIT_SOURCE_MISSING", {}, "لا يوجد مخرج سابق متاح للتعديل؛ أعد إرفاقه أو أرسل الطلب الأصلي.")
             # إخفاء البيانات الحساسة وتوحيد صياغة الطلب.
 
             masked_msg, pii_map = PII_MASKER.mask(working_msg)
             normalized = normalize_arabic_dialect(masked_msg)
             low_norm = normalized.lower()
             if notify_whatsapp:
-                # لا نعيد مفاتيح الوصول إلى الطلب المرسل لمحركات المستندات.
-                doc_mapping = {k: v for k, v in pii_map.items() if not k.startswith("[REDACTED_API_KEY_")}
-                full_task = self._enrich_doc_prompt(session["tenant_id"], PII_MASKER.unmask(normalized, doc_mapping))
-                # مسار إنشاء لوحات التحكم التفاعلية.
-
-                if any(k in low_norm for k in ("لوحة تحكم", "لوحة بيانات", "لوحه تحكم", "داشبورد", "dashboard", "باور بي اي", "power bi")):
-                    make_live_powerbi(cid, full_task)
-                    elapsed = time.monotonic() - t0
-                    save_last_output(cid, "dashboard", masked_msg, "لوحة قيادة Power BI حية")
-                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إنشاء لوحة التحكم التفاعلية الحية.")
-                    log_kpi(session["role"], "orchestrator:live_dashboard", elapsed, "dashboard")
-                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
-                    return "تم تشغيل مولد لوحة التحكم؛ تحقق من وصول الرابط."
-                # مسار عرض المناقشة الأكاديمية المخصص.
-                
-                if any(k in low_norm for k in ("عرض المناقشة", "مناقشة 3d", "عرض سينمائي", "عرض 3d", "حقيبة المناقشة")):
-                    from intelligence.presentation_agent import deliver_defense_package
-                    deliver_defense_package(cid)
-                    elapsed = time.monotonic() - t0
-                    save_last_output(cid, "pptx", masked_msg, "العرض التقديمي السينمائي 3D للمناقشة")
-                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم توليد وإرسال العرض التقديمي السينمائي 3D للمناقشة (30 دقيقة).")
-                    log_kpi(session["role"], "orchestrator:defense_3d_deck", elapsed, "pptx")
-                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
-                    return "🎬 تم توليد العرض التقديمي السينمائي 3D للمناقشة وإرساله بنجاح."
-                # مسار إنشاء العروض التقديمية العامة.
-
-                if any(k in low_norm for k in ("عرض تقديمي", "عرض بوربوينت", "بوربوينت", "pptx", "شرائح عرض")):
-                    make_pptx(cid, full_task)
-                    elapsed = time.monotonic() - t0
-                    save_last_output(cid, "pptx", masked_msg, "عرض تقديمي PowerPoint")
-                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم تصميم العرض التقديمي الاحترافي وإرساله.")
-                    log_kpi(session["role"], "orchestrator:pptx_deck", elapsed, "pptx")
-                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
-                    return "تم تشغيل مولد العرض التقديمي؛ تحقق من وصول الملف."
-                # مسار إنشاء جداول البيانات.
-
-                if any(k in low_norm for k in ("ملف اكسل", "ملف إكسل", "جدول اكسل", "لوحة إكسل", "لوحة اكسل", "excel", "xlsx")):
-                    make_excel(cid, full_task)
-                    elapsed = time.monotonic() - t0
-                    save_last_output(cid, "excel", masked_msg, "ملف لوحة قيادة Excel")
-                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إعداد ملف Excel ولوحة المؤشرات وإرساله.")
-                    log_kpi(session["role"], "orchestrator:excel_sheet", elapsed, "excel")
-                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
-                    return "تم تشغيل مولد Excel؛ تحقق من وصول الملف."
-                # مسار إنشاء التقارير بصيغة المستند المحمول.
-
-                if any(k in low_norm for k in ("تقرير pdf", "ملف pdf", "pdf رسمي")):
-                    make_pdf_report(cid, full_task)
-                    elapsed = time.monotonic() - t0
-                    save_last_output(cid, "pdf", masked_msg, "تقرير PDF رسمي")
-                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم إصدار تقرير PDF الرسمي وإرساله.")
-                    log_kpi(session["role"], "orchestrator:pdf_report", elapsed, "pdf")
-                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
-                    return "تم تشغيل مولد PDF؛ تحقق من وصول الملف."
-
-                if any(k in low_norm for k in ("ملف وورد", "وثيقة وورد", "تقرير وورد", "word", "بحث تدريب", "بحث بديل", "بحث تخرج", "مشروع تخرج", "بحث علمي", "دراسة أكاديمية", "40 صفحة")):
-                    # لا نصحح أرقام الطلب قبل تسليمه لمحرك البحث.
-                    make_word(cid, full_task)
-                    elapsed = time.monotonic() - t0
-                    save_last_output(cid, "word", masked_msg, "مستند Word / بحث أكاديمي")
-                    save_memory(session["tenant_id"], session["role"], sname, masked_msg, "تم تشغيل مولد Word؛ التسليم غير متحقق.")
-                    log_kpi(session["role"], "orchestrator:word_doc", elapsed, "word")
-                    MONITOR.record_end("chief_orchestrator", elapsed, success=True)
-                    return "تم تشغيل مولد Word؛ تحقق من وصول الملف ومراجعته قبل الاعتماد."
+                # نحتفظ بالنص الأصلي للمستند، مع إبقاء البيانات الحساسة مخفية.
+                # التطبيع مخصص للتوجيه فقط، ولا يعيد كتابة محتوى المرفق.
+                route = self._document_route(normalized)
+                if route:
+                    full_task = self._enrich_doc_prompt(session["tenant_id"], masked_msg)
+                    return self._execute_document(cid, session, sname, t0, route, full_task, masked_msg)
             # تصنيف النية واختيار الوكيل المناسب وتسجيل الحالات الشاذة.
 
             ml_pred = INTENT_CLASSIFIER.predict(normalized)
@@ -394,7 +387,7 @@ class ChiefOrchestrator:
 
             styled = raw_answer if intent == "code" else polish_human_style(raw_answer)
             governed = apply_saudi_governance(normalized, styled)
-            final_answer = PII_MASKER.unmask(governed, pii_map)
+            final_answer = PII_MASKER.unmask(governed, {k: v for k, v in pii_map.items() if not k.startswith("[REDACTED_API_KEY_")})
 
             elapsed = time.monotonic() - t0
             reward = 1.0 if "⚠️" not in final_answer and "عذراً" not in final_answer and len(final_answer) > 40 else 0.2
@@ -413,7 +406,7 @@ class ChiefOrchestrator:
             # إرسال الرد وتشغيل مولدات الملفات المطلوبة عند تفعيل الإرسال.
             if notify_whatsapp:
                 send_msg(cid, final_answer)
-                built_files = self._auto_produce_deliverables(cid, normalized, final_answer)
+                built_files = self._auto_produce_deliverables(cid, masked_msg, masked_reply)
                 if built_files:
                     send_msg(cid, f"📦 *تم تشغيل مولدات المخرجات التالية؛ تحقق من وصول الملفات:* {' + '.join(built_files)}")
             return final_answer
